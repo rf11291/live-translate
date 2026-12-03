@@ -11,7 +11,6 @@ import { UserSettings } from '../model/UserSettings';
 import { ApiKeyStore } from '../data/ApiKeyStore';
 import { UserSettingsRepository } from '../data/UserSettingsRepository';
 import { SessionUiState, SubtitleSessionManager } from '../service/SubtitleSessionManager';
-import { AvailableUpdate, UpdateChecker } from '../update/UpdateChecker';
 import { AppStrings } from '../util/AppStrings';
 import { SubtitleView } from '../views/SubtitleView';
 import { SettingsView } from '../views/SettingsView';
@@ -24,8 +23,7 @@ struct Index {
   @State private currentTab: number = 0;
   @State private settings: UserSettings = new UserSettings();
   @State private session: SessionUiState = new SessionUiState();
-  @State private appVersion: string = '0.1.0';
-  @State private availableUpdate: AvailableUpdate | null = null;
+  @State private appVersion: string = '0.4.6';
 
   private readonly tabsController: HdsTabsController = new HdsTabsController();
   private readonly settingsRepo: UserSettingsRepository = UserSettingsRepository.getInstance();
@@ -39,7 +37,6 @@ struct Index {
 
   private unsubscribeSettings: (() => void) | null = null;
   private unsubscribeSession: (() => void) | null = null;
-  private updateChecked: boolean = false;
 
   aboutToAppear(): void {
     this.appVersion = this.resolveVersionName();
@@ -49,15 +46,6 @@ struct Index {
     this.unsubscribeSession = this.sessionManager.subscribe((next: SessionUiState) => {
       this.session = next;
     });
-    if (!this.updateChecked) {
-      this.updateChecked = true;
-      UpdateChecker.check(this.appVersion).then((update: AvailableUpdate | null) => {
-        if (update !== null) {
-          this.availableUpdate = update;
-          this.showUpdateAlert(update);
-        }
-      });
-    }
   }
 
   aboutToDisappear(): void {
@@ -74,9 +62,9 @@ struct Index {
   private resolveVersionName(): string {
     try {
       const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-      return info.versionName.length > 0 ? info.versionName : '0.1.0';
+      return info.versionName.length > 0 ? info.versionName : '0.4.6';
     } catch (_err) {
-      return '0.1.0';
+      return '0.4.6';
     }
   }
 
@@ -95,37 +83,6 @@ struct Index {
 
   private async handleStopSession(): Promise<void> {
     await this.sessionManager.stopSession(AppStrings.get('status_stopped'), false);
-  }
-
-  private showUpdateAlert(update: AvailableUpdate): void {
-    try {
-      this.getUIContext().showAlertDialog({
-        title: AppStrings.get('update_title'),
-        message: AppStrings.format('update_summary', update.version, this.appVersion),
-        autoCancel: true,
-        primaryButton: {
-          value: AppStrings.get('update_cancel'),
-          action: () => {
-            this.availableUpdate = null;
-          }
-        },
-        secondaryButton: {
-          value: AppStrings.get('update_download'),
-          fontColor: $r('sys.color.brand'),
-          action: () => {
-            const url = update.url;
-            this.availableUpdate = null;
-            try {
-              const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-              ctx.openLink(url, { appLinkingOnly: false }).catch((_err: Error) => {
-              });
-            } catch (_err) {
-            }
-          }
-        }
-      });
-    } catch (_err) {
-    }
   }
 
   build() {

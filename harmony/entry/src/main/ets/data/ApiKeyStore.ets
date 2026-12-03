@@ -10,12 +10,39 @@ const PREF_FALLBACK: string = 'live_translate_api_keys_fallback';
 const KEY_API_LIST: string = 'api_key_list';
 const ASSET_ALIAS: string = 'com.livetranslate.app.gemini_api_keys';
 
+export class ApiKeyEntry {
+  readonly name: string;
+  readonly key: string;
+
+  constructor(name: string, key: string) {
+    this.name = name.trim().substring(0, 40);
+    this.key = key.trim();
+  }
+
+  displayLabel(indexOneBased: number, defaultPrefix: string = 'Key'): string {
+    if (this.name.length > 0) {
+      return this.name;
+    }
+    return `${defaultPrefix} ${indexOneBased}`;
+  }
+}
+
+interface SerializedApiKeyItem {
+  name: string;
+  key: string;
+}
+
+interface ParsedEntryCandidate {
+  name?: string;
+  key?: string;
+}
+
 export class ApiKeyStore {
   static readonly MAX_KEYS: number = 10;
   private static instance: ApiKeyStore | null = null;
 
   private fallbackPrefs: preferences.Preferences | null = null;
-  private cachedKeys: Array<string> = [];
+  private cachedEntries: Array<ApiKeyEntry> = [];
   private activeIndex: number = 0;
 
   static getInstance(): ApiKeyStore {
@@ -33,72 +60,112 @@ export class ApiKeyStore {
         hilog.error(DOMAIN, TAG, 'init fallback prefs failed: %{public}s', String(err));
       }
     }
-    this.cachedKeys = this.loadKeys();
+    this.cachedEntries = this.loadEntries();
     this.clampActiveIndex();
+  }
+
+  getEntries(): Array<ApiKeyEntry> {
+    const out: Array<ApiKeyEntry> = [];
+    for (let i = 0; i < this.cachedEntries.length; i++) {
+      const e = this.cachedEntries[i];
+      out.push(new ApiKeyEntry(e.name, e.key));
+    }
+    return out;
+  }
+
+  setEntries(entries: Array<ApiKeyEntry>): void {
+    const cleaned: Array<ApiKeyEntry> = [];
+    for (let i = 0; i < entries.length && cleaned.length < ApiKeyStore.MAX_KEYS; i++) {
+      const trimmedKey = entries[i].key.trim();
+      if (trimmedKey.length > 0) {
+        cleaned.push(new ApiKeyEntry(entries[i].name, trimmedKey));
+      }
+    }
+    this.cachedEntries = cleaned;
+    this.clampActiveIndex();
+    this.persistEntries(cleaned);
   }
 
   getApiKeys(): Array<string> {
     const out: Array<string> = [];
-    for (let i = 0; i < this.cachedKeys.length; i++) {
-      out.push(this.cachedKeys[i]);
+    for (let i = 0; i < this.cachedEntries.length; i++) {
+      out.push(this.cachedEntries[i].key);
     }
     return out;
   }
 
   setApiKeys(keys: Array<string>): void {
-    const cleaned: Array<string> = [];
-    for (let i = 0; i < keys.length && cleaned.length < ApiKeyStore.MAX_KEYS; i++) {
-      const trimmed = keys[i].trim();
-      if (trimmed.length > 0) {
-        cleaned.push(trimmed);
+    const nameMap: Map<string, string> = new Map<string, string>();
+    for (let i = 0; i < this.cachedEntries.length; i++) {
+      nameMap.set(this.cachedEntries[i].key, this.cachedEntries[i].name);
+    }
+    const next: Array<ApiKeyEntry> = [];
+    for (let i = 0; i < keys.length && next.length < ApiKeyStore.MAX_KEYS; i++) {
+      const k = keys[i].trim();
+      if (k.length > 0) {
+        const existingName = nameMap.get(k) ?? '';
+        next.push(new ApiKeyEntry(existingName, k));
       }
     }
-    this.cachedKeys = cleaned;
-    this.clampActiveIndex();
-    this.persistKeys(cleaned);
+    this.setEntries(next);
   }
 
   hasApiKey(): boolean {
-    return this.cachedKeys.length > 0;
+    return this.cachedEntries.length > 0;
   }
 
   activeKey(): string {
-    if (this.cachedKeys.length === 0) {
+    if (this.cachedEntries.length === 0) {
       return '';
     }
     this.clampActiveIndex();
-    return this.cachedKeys[this.activeIndex];
+    return this.cachedEntries[this.activeIndex].key;
+  }
+
+  displayNameForKey(key: string, defaultPrefix: string = 'Key'): string {
+    for (let i = 0; i < this.cachedEntries.length; i++) {
+      if (this.cachedEntries[i].key === key) {
+        return this.cachedEntries[i].displayLabel(i + 1, defaultPrefix);
+      }
+    }
+    return defaultPrefix;
   }
 
   failoverFrom(failed: string): string | null {
-    if (this.cachedKeys.length < 2) {
+    if (this.cachedEntries.length < 2) {
       return null;
     }
-    const failedIdx = this.cachedKeys.indexOf(failed);
+    let failedIdx = -1;
+    for (let i = 0; i < this.cachedEntries.length; i++) {
+      if (this.cachedEntries[i].key === failed) {
+        failedIdx = i;
+        break;
+      }
+    }
     let nextIdx: number;
     if (failedIdx >= 0) {
-      nextIdx = (failedIdx + 1) % this.cachedKeys.length;
+      nextIdx = (failedIdx + 1) % this.cachedEntries.length;
     } else {
       this.clampActiveIndex();
       nextIdx = this.activeIndex;
     }
     this.activeIndex = nextIdx;
-    return this.cachedKeys[nextIdx];
+    return this.cachedEntries[nextIdx].key;
   }
 
   private clampActiveIndex(): void {
-    if (this.cachedKeys.length === 0) {
+    if (this.cachedEntries.length === 0) {
       this.activeIndex = 0;
       return;
     }
     if (this.activeIndex < 0) {
       this.activeIndex = 0;
-    } else if (this.activeIndex >= this.cachedKeys.length) {
-      this.activeIndex = this.cachedKeys.length - 1;
+    } else if (this.activeIndex >= this.cachedEntries.length) {
+      this.activeIndex = this.cachedEntries.length - 1;
     }
   }
 
-  private loadKeys(): Array<string> {
+  private loadEntries(): Array<ApiKeyEntry> {
     const fromAsset = this.readFromAsset();
     if (fromAsset !== null) {
       return fromAsset;
@@ -106,8 +173,16 @@ export class ApiKeyStore {
     return this.readFromFallback();
   }
 
-  private persistKeys(keys: Array<string>): void {
-    const serialized = JSON.stringify(keys);
+  private persistEntries(entries: Array<ApiKeyEntry>): void {
+    const payload: Array<SerializedApiKeyItem> = [];
+    for (let i = 0; i < entries.length; i++) {
+      const row: SerializedApiKeyItem = {
+        name: entries[i].name,
+        key: entries[i].key
+      };
+      payload.push(row);
+    }
+    const serialized = JSON.stringify(payload);
     const savedInAsset = this.writeToAsset(serialized);
     if (savedInAsset) {
       this.clearFallback();
@@ -116,7 +191,7 @@ export class ApiKeyStore {
     }
   }
 
-  private readFromAsset(): Array<string> | null {
+  private readFromAsset(): Array<ApiKeyEntry> | null {
     try {
       const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
       query.set(asset.Tag.ALIAS, this.stringToBytes(ASSET_ALIAS));
@@ -130,7 +205,7 @@ export class ApiKeyStore {
         return null;
       }
       const raw = this.bytesToString(secretVal);
-      return this.parseKeyList(raw);
+      return this.parseEntryList(raw);
     } catch (_err) {
       return null;
     }
@@ -166,14 +241,14 @@ export class ApiKeyStore {
     }
   }
 
-  private readFromFallback(): Array<string> {
+  private readFromFallback(): Array<ApiKeyEntry> {
     const p = this.fallbackPrefs;
     if (p === null) {
       return [];
     }
     try {
       const raw = String(p.getSync(KEY_API_LIST, ''));
-      return this.parseKeyList(raw);
+      return this.parseEntryList(raw);
     } catch (_err) {
       return [];
     }
@@ -204,20 +279,30 @@ export class ApiKeyStore {
     }
   }
 
-  private parseKeyList(raw: string): Array<string> {
+  private parseEntryList(raw: string): Array<ApiKeyEntry> {
     if (raw.trim().length === 0) {
       return [];
     }
     try {
-      const parsed = JSON.parse(raw) as Array<string>;
+      const parsed = JSON.parse(raw) as Array<string | ParsedEntryCandidate>;
       if (!Array.isArray(parsed)) {
         return [];
       }
-      const cleaned: Array<string> = [];
+      const cleaned: Array<ApiKeyEntry> = [];
       for (let i = 0; i < parsed.length && cleaned.length < ApiKeyStore.MAX_KEYS; i++) {
-        const item = String(parsed[i]).trim();
-        if (item.length > 0) {
-          cleaned.push(item);
+        const elem = parsed[i];
+        if (typeof elem === 'string') {
+          const legacyKey = elem.trim();
+          if (legacyKey.length > 0) {
+            cleaned.push(new ApiKeyEntry('', legacyKey));
+          }
+        } else if (elem !== null && typeof elem === 'object') {
+          const obj = elem as ParsedEntryCandidate;
+          const k = obj.key !== undefined ? String(obj.key).trim() : '';
+          const n = obj.name !== undefined ? String(obj.name).trim() : '';
+          if (k.length > 0) {
+            cleaned.push(new ApiKeyEntry(n, k));
+          }
         }
       }
       return cleaned;

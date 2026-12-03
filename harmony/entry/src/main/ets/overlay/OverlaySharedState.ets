@@ -9,6 +9,7 @@ export class OverlayStorageKeys {
   static readonly IMMERSIVE_GLASS: string = 'lt_overlay_immersive_glass';
   static readonly LOCKED: string = 'lt_overlay_locked';
   static readonly CONTROLS_VISIBLE: string = 'lt_overlay_controls_visible';
+  static readonly BACKDROP_VISIBLE: string = 'lt_overlay_backdrop_visible';
   static readonly UNLOCK_DIMMED: string = 'lt_overlay_unlock_dimmed';
   static readonly UNLOCK_BACKDROP_ALPHA: string = 'lt_overlay_unlock_backdrop_alpha';
 }
@@ -22,6 +23,7 @@ export function initOverlaySharedStorage(): void {
   AppStorage.setOrCreate<boolean>(OverlayStorageKeys.IMMERSIVE_GLASS, UserSettingsDefaults.IMMERSIVE_OVERLAY);
   AppStorage.setOrCreate<boolean>(OverlayStorageKeys.LOCKED, false);
   AppStorage.setOrCreate<boolean>(OverlayStorageKeys.CONTROLS_VISIBLE, true);
+  AppStorage.setOrCreate<boolean>(OverlayStorageKeys.BACKDROP_VISIBLE, true);
   AppStorage.setOrCreate<boolean>(OverlayStorageKeys.UNLOCK_DIMMED, false);
   AppStorage.setOrCreate<number>(OverlayStorageKeys.UNLOCK_BACKDROP_ALPHA, 0);
 }

@@ -78,6 +78,8 @@ class SubtitleSessionService : Service() {
     private var accumulatedOutput = StringBuilder()
     private var fullInput = StringBuilder()
     private var fullOutput = StringBuilder()
+    private var cachedInputDisplay = ""
+    private var cachedOutputDisplay = ""
 
     private var lastPreviewAtMs = 0L
     private var pendingPreviewInput: String? = null
@@ -154,6 +156,8 @@ class SubtitleSessionService : Service() {
         accumulatedOutput.clear()
         fullInput.clear()
         fullOutput.clear()
+        cachedInputDisplay = ""
+        cachedOutputDisplay = ""
         captureStarted = false
         lastPreviewAtMs = 0L
         pendingPreviewInput = null
@@ -418,14 +422,19 @@ class SubtitleSessionService : Service() {
      * — the loss is then handled as usual (stop, or retry with backoff).
      */
     private fun failOverKey(message: String): Boolean {
+        val store = (application as LiveTranslateApp).apiKeyStore
         failedKeys += currentApiKey
-        val next = (application as LiveTranslateApp).apiKeyStore.failoverFrom(currentApiKey)
+        val next = store.failoverFrom(currentApiKey)
         if (next == null || next in failedKeys) return false
-        Log.w(TAG, "API key failed ($message); switching to the next key")
+        val nextLabel = store.displayNameForKey(next)
+        Log.w(TAG, "API key failed ($message); switching to $nextLabel")
         currentApiKey = next
         // A handle belongs to the old key's project; start a new session.
         liveClient?.forgetResumptionHandle()
-        SessionBus.setStatus(SessionBus.Status.Starting, AppStrings.get(R.string.status_switching_key, message))
+        SessionBus.setStatus(
+            SessionBus.Status.Starting,
+            AppStrings.get(R.string.status_switching_key, "$message → $nextLabel"),
+        )
         connectLive()
         return true
     }
@@ -514,12 +523,16 @@ class SubtitleSessionService : Service() {
     }
 
     private fun publishCaptionUpdate(inputChanged: Boolean, outputChanged: Boolean) {
-        val inRaw = accumulatedInput.toString()
-        val outRaw = accumulatedOutput.toString()
-        val inDisplay = TranscriptLineBreaker.format(inRaw)
-        val outDisplay = TranscriptLineBreaker.format(outRaw)
+        val inRaw = if (inputChanged || sameLanguageMode.enabled) accumulatedInput.toString() else ""
+        val outRaw = if (outputChanged || sameLanguageMode.enabled) accumulatedOutput.toString() else ""
+        if (inputChanged) {
+            cachedInputDisplay = TranscriptLineBreaker.format(inRaw)
+        }
+        if (outputChanged) {
+            cachedOutputDisplay = TranscriptLineBreaker.format(outRaw)
+        }
         if (sameLanguageMode.enabled) {
-            val line = inDisplay.ifBlank { outDisplay }
+            val line = cachedInputDisplay.ifBlank { cachedOutputDisplay }
             overlay?.updateTranscripts(input = "", output = line)
             val previewLine = SessionBus.formatPreview(
                 inRaw.ifBlank { outRaw },
@@ -528,8 +541,8 @@ class SubtitleSessionService : Service() {
             publishPreview(input = "", output = previewLine)
         } else {
             overlay?.updateTranscripts(
-                input = if (inputChanged) inDisplay else null,
-                output = if (outputChanged) outDisplay else null,
+                input = if (inputChanged) cachedInputDisplay else null,
+                output = if (outputChanged) cachedOutputDisplay else null,
             )
             publishPreview(
                 input = if (inputChanged) {

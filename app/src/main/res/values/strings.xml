@@ -50,14 +50,24 @@
     <string name="settings_endpoint">API endpoint</string>
     <string name="settings_api_key">API Key</string>
     <string name="settings_api_key_n">API Key %1$d</string>
-    <string name="settings_api_keys_hint">Add up to 10 keys. One is used until it fails or runs out of quota, then the next takes over.</string>
-    <string name="settings_model_id">Model ID</string>
-    <string name="settings_show">Show</string>
-    <string name="settings_hide">Hide</string>
-    <string name="settings_save_and_test">Save and test connection</string>
-    <string name="settings_save_key_only">Save API keys</string>
-    <string name="settings_add_key">Add</string>
+    <string name="settings_api_key_name">Name / Note (optional)</string>
+    <string name="settings_api_key_name_hint">e.g. Primary / Free #%1$d</string>
+    <string name="settings_api_keys_section_title">API Keys (%1$d/%2$d)</string>
+    <string name="settings_api_keys_hint">Up to 10 named keys (Name + Key). Active key stays fixed until it errors or hits quota; test individual keys or all keys via a free minimal-quota model with TTFT latency.</string>
+    <string name="settings_model_id">Live Translate Model ID</string>
+    <string name="settings_model_presets">Model Presets</string>
+    <string name="settings_model_gemini4_badge">Gemini 4 (Default)</string>
+    <string name="settings_model_gemini35_badge">Gemini 3.5 Preview</string>
+    <string name="settings_show">Show keys</string>
+    <string name="settings_hide">Hide keys</string>
+    <string name="settings_save_and_test">Save &amp; test all</string>
+    <string name="settings_save_and_test_single">Save &amp; test</string>
+    <string name="settings_test_single">Test</string>
+    <string name="settings_testing_single">Testing…</string>
+    <string name="settings_save_key_only">Save keys only</string>
+    <string name="settings_add_key">Add API Key</string>
     <string name="settings_remove_key">Remove</string>
+    <string name="settings_clear_key">Clear</string>
     <string name="settings_testing">Testing…</string>
     <string name="settings_appearance">Subtitle appearance</string>
     <string name="settings_font_size">Font size %1$d sp · system default font</string>
@@ -80,7 +90,7 @@
     <string name="settings_github">GitHub</string>
     <string name="settings_github_pending">Repository URL not configured</string>
     <string name="settings_github_open">Open project repository</string>
-    <string name="github_url" translatable="false">https://github.com/luoxiaoxin123/live-translate</string>
+    <string name="github_url" translatable="false">https://github.com/rf11291/live-translate</string>
 
     <string name="lang_af">Afrikaans</string>
     <string name="lang_ak">Akan</string>
@@ -199,17 +209,21 @@
     <string name="test_ok_setup">Connected: setupComplete / Ready</string>
     <string name="test_ok">Connected</string>
     <string name="test_closed_no_setup">Connection closed before setup completed</string>
-    <string name="test_connecting_hint">WebSocket stuck in Connecting — likely can\'t reach generativelanguage.googleapis.com (network/proxy/firewall). The endpoint itself is correct.</string>
+    <string name="test_connecting_hint">Cannot reach generativelanguage.googleapis.com — please check your network, proxy, or firewall.</string>
     <string name="test_timeout">Timed out after %1$dms, state=%2$s</string>
-    <string name="settings_test_running">Testing…</string>
-    <string name="settings_test_running_key">Testing… Key %1$d / %2$d</string>
-    <string name="settings_test_key_empty_fail">Failed: API key is empty</string>
-    <string name="settings_test_key_too_short">❌ Key %1$d: too short</string>
-    <string name="settings_test_key_ok">✅ Key %1$d works: %2$s</string>
-    <string name="settings_test_key_fail">❌ Key %1$d: %2$s</string>
-    <string name="settings_test_all_ok">All %1$d keys work</string>
+    <string name="settings_test_running">Testing (free low-quota model)…</string>
+    <string name="settings_test_running_key">Testing %1$s (%2$d / %3$d)…</string>
+    <string name="settings_test_running_one">Testing %1$s…</string>
+    <string name="settings_test_key_empty_fail">Please enter an API Key to test</string>
+    <string name="settings_test_key_too_short">❌ %1$s: API key too short</string>
+    <string name="settings_test_key_ok">✅ %1$s: OK · TTFT %2$d ms (%3$s)</string>
+    <string name="settings_test_key_inline_ok">✅ OK · TTFT %1$d ms · %2$s</string>
+    <string name="settings_test_key_inline_fail">❌ %1$s</string>
+    <string name="settings_test_key_fail">❌ %1$s: %2$s</string>
+    <string name="settings_test_all_ok">All %1$d keys work (avg TTFT %2$d ms)</string>
+    <string name="settings_test_one_ok">Test passed · TTFT %1$d ms</string>
     <string name="settings_test_some_ok">%1$d / %2$d keys work</string>
-    <string name="settings_test_hint">Hint: check your network, endpoint, model ID and API keys.</string>
+    <string name="settings_test_hint">Hint: check your network, endpoint, and API key validity.</string>
 
     <!-- Markdown export -->
     <string name="export_title"># Translation</string>
@@ -225,9 +239,4 @@
     <string name="msg_start_failed">Start failed: %1$s</string>
     <string name="msg_requesting_projection">Requesting screen capture…</string>
     <string name="msg_key_saved">API Key saved</string>
-    <!-- Update check -->
-    <string name="update_title">New version available</string>
-    <string name="update_summary">Live Translate %1$s is out (you have %2$s). Download it from GitHub Releases?</string>
-    <string name="update_cancel">Cancel</string>
-    <string name="update_download">Download</string>
 </resources>

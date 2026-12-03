@@ -23,7 +23,12 @@ data class UserSettings(
     object Defaults {
         const val ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-        const val MODEL_ID = "gemini-3.5-live-translate-preview"
+        const val MODEL_ID = "gemini-4-live-translate"
+        const val LEGACY_MODEL_ID = "gemini-3.5-live-translate-preview"
+        val PRESET_MODELS = listOf(
+            MODEL_ID,
+            LEGACY_MODEL_ID,
+        )
         const val TARGET_LANGUAGE = "zh-Hans"
         const val FONT_SIZE_SP = 18f
         const val BACKGROUND_ALPHA = 0.65f

@@ -29,17 +29,31 @@ class UserSettingsRepository(private val context: Context) {
         val overlayWidthDp = intPreferencesKey("overlay_width_dp")
         val overlayHeightDp = intPreferencesKey("overlay_height_dp")
         val audioSourceMode = stringPreferencesKey("audio_source_mode")
+        val migratedGemini4Model = booleanPreferencesKey("migrated_gemini4_model")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
         prefs.toSettings()
     }
 
+    suspend fun migrateDefaultModelIfNeeded() {
+        context.dataStore.edit { prefs ->
+            if (prefs[Keys.migratedGemini4Model] == true) return@edit
+            val rawModel = prefs[Keys.modelId]?.trim()?.removePrefix("models/")
+            if (rawModel.isNullOrEmpty() || rawModel == UserSettings.Defaults.LEGACY_MODEL_ID) {
+                prefs[Keys.modelId] = UserSettings.Defaults.MODEL_ID
+            }
+            prefs[Keys.migratedGemini4Model] = true
+        }
+    }
+
     suspend fun update(transform: (UserSettings) -> UserSettings) {
         context.dataStore.edit { prefs ->
-            val next = transform(prefs.toSettings())
+            val current = prefs.toSettings()
+            val next = transform(current)
             prefs[Keys.endpoint] = next.endpoint
             prefs[Keys.modelId] = next.modelId
+            prefs[Keys.migratedGemini4Model] = true
             prefs[Keys.targetLanguage] = next.targetLanguageCode
             prefs[Keys.fontSizeSp] = next.fontSizeSp
             prefs[Keys.backgroundAlpha] = next.backgroundAlpha
@@ -64,22 +78,32 @@ class UserSettingsRepository(private val context: Context) {
         }
     }
 
-    private fun Preferences.toSettings(): UserSettings = UserSettings(
-        endpoint = this[Keys.endpoint] ?: UserSettings.Defaults.ENDPOINT,
-        modelId = this[Keys.modelId] ?: UserSettings.Defaults.MODEL_ID,
-        targetLanguageCode = SupportedLanguages.canonicalOrDefault(
-            this[Keys.targetLanguage] ?: UserSettings.Defaults.TARGET_LANGUAGE,
-        ),
-        fontSizeSp = this[Keys.fontSizeSp] ?: UserSettings.Defaults.FONT_SIZE_SP,
-        backgroundAlpha = this[Keys.backgroundAlpha] ?: UserSettings.Defaults.BACKGROUND_ALPHA,
-        bilingual = this[Keys.bilingual] ?: UserSettings.Defaults.BILINGUAL,
-        playTranslatedAudio = this[Keys.playTranslatedAudio]
-            ?: UserSettings.Defaults.PLAY_TRANSLATED_AUDIO,
-        translatedVolume = this[Keys.translatedVolume] ?: UserSettings.Defaults.TRANSLATED_VOLUME,
-        overlayX = this[Keys.overlayX] ?: UserSettings.Defaults.OVERLAY_X,
-        overlayY = this[Keys.overlayY] ?: UserSettings.Defaults.OVERLAY_Y,
-        overlayWidthDp = this[Keys.overlayWidthDp] ?: UserSettings.Defaults.OVERLAY_WIDTH_DP,
-        overlayHeightDp = this[Keys.overlayHeightDp] ?: UserSettings.Defaults.OVERLAY_HEIGHT_DP,
-        audioSourceMode = AudioSourceMode.fromStorage(this[Keys.audioSourceMode]),
-    )
+    private fun Preferences.toSettings(): UserSettings {
+        val migrated = this[Keys.migratedGemini4Model] == true
+        val storedModel = this[Keys.modelId]?.trim()
+        val resolvedModel = when {
+            storedModel.isNullOrEmpty() -> UserSettings.Defaults.MODEL_ID
+            !migrated && storedModel.removePrefix("models/") == UserSettings.Defaults.LEGACY_MODEL_ID ->
+                UserSettings.Defaults.MODEL_ID
+            else -> storedModel
+        }
+        return UserSettings(
+            endpoint = this[Keys.endpoint] ?: UserSettings.Defaults.ENDPOINT,
+            modelId = resolvedModel,
+            targetLanguageCode = SupportedLanguages.canonicalOrDefault(
+                this[Keys.targetLanguage] ?: UserSettings.Defaults.TARGET_LANGUAGE,
+            ),
+            fontSizeSp = this[Keys.fontSizeSp] ?: UserSettings.Defaults.FONT_SIZE_SP,
+            backgroundAlpha = this[Keys.backgroundAlpha] ?: UserSettings.Defaults.BACKGROUND_ALPHA,
+            bilingual = this[Keys.bilingual] ?: UserSettings.Defaults.BILINGUAL,
+            playTranslatedAudio = this[Keys.playTranslatedAudio]
+                ?: UserSettings.Defaults.PLAY_TRANSLATED_AUDIO,
+            translatedVolume = this[Keys.translatedVolume] ?: UserSettings.Defaults.TRANSLATED_VOLUME,
+            overlayX = this[Keys.overlayX] ?: UserSettings.Defaults.OVERLAY_X,
+            overlayY = this[Keys.overlayY] ?: UserSettings.Defaults.OVERLAY_Y,
+            overlayWidthDp = this[Keys.overlayWidthDp] ?: UserSettings.Defaults.OVERLAY_WIDTH_DP,
+            overlayHeightDp = this[Keys.overlayHeightDp] ?: UserSettings.Defaults.OVERLAY_HEIGHT_DP,
+            audioSourceMode = AudioSourceMode.fromStorage(this[Keys.audioSourceMode]),
+        )
+    }
 }

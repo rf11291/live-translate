@@ -44,7 +44,7 @@ export class FloatingSubtitleController {
   private static readonly MIN_WIDTH_VP: number = 200;
   private static readonly MIN_HEIGHT_VP: number = 84;
   private static readonly EDGE_MARGIN_VP: number = 8;
-  private static readonly CONTROLS_AUTO_HIDE_MS: number = 5000;
+  private static readonly CONTROLS_AUTO_HIDE_MS: number = 4000;
   private static readonly LOCK_IDLE_DIM_DELAY_MS: number = 2500;
   private static readonly LOCK_BTN_SIZE_VP: number = 28;
   private static readonly LOCK_BTN_RADIUS_VP: number = 14;
@@ -69,6 +69,7 @@ export class FloatingSubtitleController {
   private sameLanguageMode: boolean = false;
   private isLocked: boolean = false;
   private controlsVisible: boolean = false;
+  private backdropVisible: boolean = true;
 
   private winX: number = 0;
   private winY: number = 0;
@@ -133,9 +134,11 @@ export class FloatingSubtitleController {
 
     this.isLocked = false;
     this.sameLanguageMode = false;
+    this.backdropVisible = true;
     AppStorage.setOrCreate<string>(OverlayStorageKeys.INPUT_TEXT, '');
     AppStorage.setOrCreate<string>(OverlayStorageKeys.OUTPUT_TEXT, '');
     AppStorage.setOrCreate<boolean>(OverlayStorageKeys.LOCKED, false);
+    AppStorage.setOrCreate<boolean>(OverlayStorageKeys.BACKDROP_VISIBLE, true);
     AppStorage.setOrCreate<boolean>(OverlayStorageKeys.UNLOCK_DIMMED, false);
     this.syncSettingsToStorage();
 
@@ -195,10 +198,28 @@ export class FloatingSubtitleController {
   }
 
   updateSettings(next: UserSettings): void {
+    const prev = this.settings;
+    const visualChanged =
+      prev.backgroundAlpha !== next.backgroundAlpha ||
+      prev.fontSizeFp !== next.fontSizeFp ||
+      prev.bilingual !== next.bilingual ||
+      prev.immersiveOverlay !== next.immersiveOverlay;
     this.settings = next.clone();
     this.syncSettingsToStorage();
     if (this.subtitleWin !== null) {
-      this.applyFloatWindowChrome(this.subtitleWin, 16, this.settings.backgroundAlpha >= 0.05).catch(() => {});
+      if (visualChanged) {
+        if (this.isLocked) {
+          this.setBackdropVisible(true);
+          this.scheduleDimUnlock();
+        } else {
+          this.revealControlsTemporarily();
+        }
+      }
+      this.applyFloatWindowChrome(
+        this.subtitleWin,
+        16,
+        this.backdropVisible && this.settings.backgroundAlpha >= 0.05
+      ).catch(() => {});
       this.clampAndApply(false);
     }
   }
@@ -232,6 +253,7 @@ export class FloatingSubtitleController {
 
     AppStorage.setOrCreate<boolean>(OverlayStorageKeys.LOCKED, false);
     AppStorage.setOrCreate<boolean>(OverlayStorageKeys.CONTROLS_VISIBLE, false);
+    AppStorage.setOrCreate<boolean>(OverlayStorageKeys.BACKDROP_VISIBLE, true);
     AppStorage.setOrCreate<boolean>(OverlayStorageKeys.UNLOCK_DIMMED, false);
     AppStorage.setOrCreate<string>(OverlayStorageKeys.INPUT_TEXT, '');
     AppStorage.setOrCreate<string>(OverlayStorageKeys.OUTPUT_TEXT, '');
@@ -258,6 +280,7 @@ export class FloatingSubtitleController {
     if (this.controlsVisible) {
       this.clearHideControlsTimer();
       this.setControlsVisible(false);
+      this.setBackdropVisible(false);
     } else {
       this.revealControlsTemporarily();
     }
@@ -302,6 +325,7 @@ export class FloatingSubtitleController {
     if (this.isLocked || this.subtitleWin === null) {
       return;
     }
+    this.holdControlsVisible();
     this.resizeStartW = this.winW;
     this.resizeStartH = this.winH;
   }
@@ -335,6 +359,7 @@ export class FloatingSubtitleController {
       return;
     }
     this.clampAndApply(true);
+    this.scheduleControlsHide();
   }
 
   async requestLock(): Promise<void> {
@@ -392,6 +417,7 @@ export class FloatingSubtitleController {
     if (this.isLocked || this.subtitleWin === null) {
       return;
     }
+    this.setBackdropVisible(true);
     this.setControlsVisible(true);
     this.scheduleControlsHide();
   }
@@ -401,6 +427,7 @@ export class FloatingSubtitleController {
       return;
     }
     this.clearHideControlsTimer();
+    this.setBackdropVisible(true);
     this.setControlsVisible(true);
   }
 
@@ -410,6 +437,7 @@ export class FloatingSubtitleController {
       this.hideControlsTimer = -1;
       if (!this.isLocked) {
         this.setControlsVisible(false);
+        this.setBackdropVisible(false);
       }
     }, FloatingSubtitleController.CONTROLS_AUTO_HIDE_MS);
   }
@@ -420,6 +448,7 @@ export class FloatingSubtitleController {
       this.dimUnlockTimer = -1;
       if (this.isLocked) {
         AppStorage.setOrCreate<boolean>(OverlayStorageKeys.UNLOCK_DIMMED, true);
+        this.setBackdropVisible(false);
       }
     }, FloatingSubtitleController.LOCK_IDLE_DIM_DELAY_MS);
   }
@@ -427,6 +456,23 @@ export class FloatingSubtitleController {
   private setControlsVisible(visible: boolean): void {
     this.controlsVisible = visible;
     AppStorage.setOrCreate<boolean>(OverlayStorageKeys.CONTROLS_VISIBLE, visible);
+  }
+
+  private setBackdropVisible(visible: boolean): void {
+    this.backdropVisible = visible;
+    AppStorage.setOrCreate<boolean>(OverlayStorageKeys.BACKDROP_VISIBLE, visible);
+    const effectiveBg = visible ? this.settings.backgroundAlpha : 0;
+    AppStorage.setOrCreate<number>(
+      OverlayStorageKeys.UNLOCK_BACKDROP_ALPHA,
+      this.computeUnlockBackdropAlpha(effectiveBg)
+    );
+    const win = this.subtitleWin;
+    if (win !== null) {
+      try {
+        win.setWindowShadowRadius(visible && this.settings.backgroundAlpha >= 0.05 ? 24 : 0);
+      } catch (_err) {
+      }
+    }
   }
 
   private syncSettingsToStorage(): void {

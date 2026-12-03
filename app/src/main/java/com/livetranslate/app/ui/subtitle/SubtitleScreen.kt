@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,9 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -24,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,17 +33,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.livetranslate.app.R
 import com.livetranslate.app.data.AudioSourceMode
 import com.livetranslate.app.data.LanguageOption
 import com.livetranslate.app.data.SupportedLanguages
-import com.livetranslate.app.data.UserSettings
 import com.livetranslate.app.service.SessionBus
 import com.livetranslate.app.ui.components.PageTitle
 import com.livetranslate.app.ui.components.SectionCard
 import com.livetranslate.app.ui.components.StatusPill
 import com.livetranslate.app.ui.components.StatusTone
 import com.livetranslate.app.ui.theme.Booth
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -54,16 +55,16 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun SubtitleScreen(
     modifier: Modifier = Modifier,
-    settings: UserSettings,
-    session: SessionBus.UiState,
-    exportMessage: String?,
-    onTargetLanguage: (String) -> Unit,
-    onAudioSource: (AudioSourceMode) -> Unit,
+    viewModel: SubtitleViewModel,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onExport: () -> Unit,
     canDrawOverlays: Boolean,
 ) {
+    val scope = rememberCoroutineScope()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val session by SessionBus.state.collectAsStateWithLifecycle()
+    val exportMessage by viewModel.exportMessage.collectAsStateWithLifecycle()
+
     val running = session.status == SessionBus.Status.Running ||
         session.status == SessionBus.Status.Starting
 
@@ -77,190 +78,206 @@ fun SubtitleScreen(
         SessionBus.Status.Stopped -> stringResource(R.string.status_stopped) to StatusTone.Warn
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(vertical = 12.dp),
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        PageTitle(
-            title = stringResource(R.string.subtitle_title),
-            subtitle = stringResource(R.string.subtitle_subtitle),
-        )
+        item(key = "subtitle_header") {
+            PageTitle(
+                title = stringResource(R.string.subtitle_title),
+                subtitle = stringResource(R.string.subtitle_subtitle),
+            )
+        }
 
-        SectionCard {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+        item(key = "hero_card") {
+            SectionCard {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.subtitle_hero_title),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (running) {
+                                        R.string.subtitle_hero_running
+                                    } else {
+                                        R.string.subtitle_hero_idle
+                                    },
+                                ),
+                                fontSize = 13.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                        StatusPill(label = statusLabel, tone = tone)
+                    }
+
+                    if (session.message.isNotBlank()) {
                         Text(
-                            text = stringResource(R.string.subtitle_hero_title),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(
-                                if (running) {
-                                    R.string.subtitle_hero_running
-                                } else {
-                                    R.string.subtitle_hero_idle
-                                },
-                            ),
+                            text = session.message,
                             fontSize = 13.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    StatusPill(label = statusLabel, tone = tone)
-                }
 
-                if (session.message.isNotBlank()) {
-                    Text(
-                        text = session.message,
-                        fontSize = 13.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceSecondary,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                    Button(
+                        onClick = { if (running) onStop() else onStart() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        colors = if (running) {
+                            ButtonDefaults.buttonColors()
+                        } else {
+                            ButtonDefaults.buttonColorsPrimary()
+                        },
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (running) R.string.subtitle_stop else R.string.subtitle_start,
+                            ),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp,
+                        )
+                    }
 
-                Button(
-                    onClick = { if (running) onStop() else onStart() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    colors = if (running) {
-                        ButtonDefaults.buttonColors()
-                    } else {
-                        ButtonDefaults.buttonColorsPrimary()
-                    },
-                ) {
-                    Text(
-                        text = stringResource(
-                            if (running) R.string.subtitle_stop else R.string.subtitle_start,
-                        ),
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp,
-                    )
-                }
-
-                if (!canDrawOverlays) {
-                    Text(
-                        text = stringResource(R.string.subtitle_need_overlay),
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp,
-                    )
+                    if (!canDrawOverlays) {
+                        Text(
+                            text = stringResource(R.string.subtitle_need_overlay),
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            fontSize = 12.sp,
+                        )
+                    }
                 }
             }
         }
 
-        SmallTitle(
-            text = stringResource(R.string.subtitle_language),
-            modifier = Modifier.padding(horizontal = 24.dp),
-        )
-        SectionCard {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                LanguageChip(
-                    title = stringResource(R.string.subtitle_target),
-                    value = stringResource(SupportedLanguages.labelResOf(settings.targetLanguageCode)),
-                    onClick = { showTargetPicker = true },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = stringResource(R.string.subtitle_target_hint),
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-        }
-
-        SmallTitle(
-            text = stringResource(R.string.subtitle_audio_source),
-            modifier = Modifier.padding(horizontal = 24.dp),
-        )
-        SectionCard {
-            Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                AudioSourceRow(
-                    label = stringResource(R.string.audio_source_media),
-                    selected = settings.audioSourceMode == AudioSourceMode.MEDIA,
-                    enabled = !running,
-                    onClick = { onAudioSource(AudioSourceMode.MEDIA) },
-                )
-                AudioSourceRow(
-                    label = stringResource(R.string.audio_source_mic),
-                    selected = settings.audioSourceMode == AudioSourceMode.MIC,
-                    enabled = !running,
-                    onClick = { onAudioSource(AudioSourceMode.MIC) },
-                )
-                AudioSourceRow(
-                    label = stringResource(R.string.audio_source_both),
-                    selected = settings.audioSourceMode == AudioSourceMode.MEDIA_AND_MIC,
-                    enabled = !running,
-                    onClick = { onAudioSource(AudioSourceMode.MEDIA_AND_MIC) },
-                )
-            }
-        }
-
-        if (session.outputPreview.isNotBlank() || session.inputPreview.isNotBlank()) {
-            val hasBoth = session.inputPreview.isNotBlank() && session.outputPreview.isNotBlank()
+        item(key = "lang_title") {
             SmallTitle(
-                text = stringResource(R.string.subtitle_preview),
+                text = stringResource(R.string.subtitle_language),
                 modifier = Modifier.padding(horizontal = 24.dp),
             )
+        }
+        item(key = "lang_card") {
             SectionCard {
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (session.inputPreview.isNotBlank()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (hasBoth) {
+                    LanguageChip(
+                        title = stringResource(R.string.subtitle_target),
+                        value = stringResource(SupportedLanguages.labelResOf(settings.targetLanguageCode)),
+                        onClick = { showTargetPicker = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = stringResource(R.string.subtitle_target_hint),
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
+        }
+
+        item(key = "source_title") {
+            SmallTitle(
+                text = stringResource(R.string.subtitle_audio_source),
+                modifier = Modifier.padding(horizontal = 24.dp),
+            )
+        }
+        item(key = "source_card") {
+            SectionCard {
+                Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                    AudioSourceRow(
+                        label = stringResource(R.string.audio_source_media),
+                        selected = settings.audioSourceMode == AudioSourceMode.MEDIA,
+                        enabled = !running,
+                        onClick = { scope.launch { viewModel.setAudioSource(AudioSourceMode.MEDIA) } },
+                    )
+                    AudioSourceRow(
+                        label = stringResource(R.string.audio_source_mic),
+                        selected = settings.audioSourceMode == AudioSourceMode.MIC,
+                        enabled = !running,
+                        onClick = { scope.launch { viewModel.setAudioSource(AudioSourceMode.MIC) } },
+                    )
+                    AudioSourceRow(
+                        label = stringResource(R.string.audio_source_both),
+                        selected = settings.audioSourceMode == AudioSourceMode.MEDIA_AND_MIC,
+                        enabled = !running,
+                        onClick = {
+                            scope.launch { viewModel.setAudioSource(AudioSourceMode.MEDIA_AND_MIC) }
+                        },
+                    )
+                }
+            }
+        }
+
+        if (session.outputPreview.isNotBlank() || session.inputPreview.isNotBlank()) {
+            val hasBoth = session.inputPreview.isNotBlank() && session.outputPreview.isNotBlank()
+            item(key = "preview_title") {
+                SmallTitle(
+                    text = stringResource(R.string.subtitle_preview),
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                )
+            }
+            item(key = "preview_card") {
+                SectionCard {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (session.inputPreview.isNotBlank()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (hasBoth) {
+                                    Text(
+                                        text = stringResource(R.string.preview_source_label),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
                                 Text(
-                                    text = stringResource(R.string.preview_source_label),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    text = session.inputPreview,
+                                    fontSize = 13.sp,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 )
                             }
-                            Text(
-                                text = session.inputPreview,
-                                fontSize = 13.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        }
+                        if (hasBoth) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.5.dp)
+                                    .background(MiuixTheme.colorScheme.dividerLine),
                             )
                         }
-                    }
-                    if (hasBoth) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(0.5.dp)
-                                .background(MiuixTheme.colorScheme.dividerLine),
-                        )
-                    }
-                    if (session.outputPreview.isNotBlank()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (hasBoth) {
+                        if (session.outputPreview.isNotBlank()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (hasBoth) {
+                                    Text(
+                                        text = stringResource(R.string.preview_translation_label),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Booth.Accent,
+                                    )
+                                }
                                 Text(
-                                    text = stringResource(R.string.preview_translation_label),
-                                    fontSize = 11.sp,
+                                    text = session.outputPreview,
+                                    fontSize = 16.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = Booth.Accent,
                                 )
                             }
-                            Text(
-                                text = session.outputPreview,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
                         }
                     }
                 }
@@ -268,33 +285,37 @@ fun SubtitleScreen(
         }
 
         if (session.canExport && !running) {
-            SectionCard {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = onExport,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColorsPrimary(),
+            item(key = "export_card") {
+                SectionCard {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.subtitle_export_md),
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    if (!exportMessage.isNullOrBlank()) {
-                        Text(
-                            text = exportMessage,
-                            fontSize = 13.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
+                        Button(
+                            onClick = { viewModel.exportLastSession() },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColorsPrimary(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.subtitle_export_md),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (!exportMessage.isNullOrBlank()) {
+                            Text(
+                                text = exportMessage.orEmpty(),
+                                fontSize = 13.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        item(key = "bottom_spacer") {
+            Spacer(modifier = Modifier.height(24.dp))
+        }
     }
 
     if (showTargetPicker) {
@@ -314,13 +335,16 @@ fun SubtitleScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
                 LazyColumn(modifier = Modifier.heightIn(max = 520.dp)) {
-                    itemsIndexed(options) { _, option ->
+                    itemsIndexed(
+                        items = options,
+                        key = { _, option -> option.code },
+                    ) { _, option ->
                         val selectedRow = option.code == selected
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onTargetLanguage(option.code)
+                                    scope.launch { viewModel.setTargetLanguage(option.code) }
                                     showTargetPicker = false
                                 }
                                 .padding(horizontal = 20.dp, vertical = 14.dp),

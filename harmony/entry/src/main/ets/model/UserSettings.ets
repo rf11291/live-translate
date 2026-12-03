@@ -3,7 +3,12 @@ import { AudioSourceMode } from './AudioSourceMode';
 export class UserSettingsDefaults {
   static readonly ENDPOINT: string =
     'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
-  static readonly MODEL_ID: string = 'gemini-3.5-live-translate-preview';
+  static readonly MODEL_ID: string = 'gemini-4-live-translate';
+  static readonly LEGACY_MODEL_ID: string = 'gemini-3.5-live-translate-preview';
+  static readonly PRESET_MODELS: Array<string> = [
+    UserSettingsDefaults.MODEL_ID,
+    UserSettingsDefaults.LEGACY_MODEL_ID
+  ];
   static readonly TARGET_LANGUAGE: string = 'zh-Hans';
   static readonly FONT_SIZE_FP: number = 18;
   static readonly BACKGROUND_ALPHA: number = 0.65;

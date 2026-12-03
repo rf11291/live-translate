@@ -120,6 +120,37 @@ class SubtitleOverlayControllerLockTest {
     }
 
     @Test
+    fun idleBackdropAlphaFadesToTransparentWhenIdle() {
+        assertEquals(
+            0.65f,
+            SubtitleOverlayController.effectiveIdleBackdropAlpha(
+                userBackgroundAlpha = 0.65f,
+                windowAlpha = 1f,
+                idleFactor = 1f,
+            ),
+            1e-6f,
+        )
+        assertEquals(
+            0f,
+            SubtitleOverlayController.effectiveIdleBackdropAlpha(
+                userBackgroundAlpha = 0.65f,
+                windowAlpha = 1f,
+                idleFactor = 0f,
+            ),
+            1e-6f,
+        )
+        assertEquals(
+            0f,
+            SubtitleOverlayController.effectiveIdleBackdropAlpha(
+                userBackgroundAlpha = 0.85f,
+                windowAlpha = 0.8f,
+                idleFactor = 0f,
+            ),
+            1e-6f,
+        )
+    }
+
+    @Test
     fun unlockBadgeBackdropOnlyAppearsForNearlyTransparentOverlay() {
         assertEquals(0f, SubtitleOverlayController.unlockBadgeBackdropAlpha(0.65f), 1e-6f)
         assertEquals(0f, SubtitleOverlayController.unlockBadgeBackdropAlpha(0.25f), 1e-6f)

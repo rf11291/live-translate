@@ -87,8 +87,24 @@ export class UserSettingsRepository {
       return s;
     }
     try {
+      const migratedGemini4 = Boolean(p.getSync('migratedGemini4Model', false));
+      const rawModel = String(p.getSync('modelId', UserSettingsDefaults.MODEL_ID)).trim();
+      const strippedModel = rawModel.startsWith('models/')
+        ? rawModel.substring('models/'.length)
+        : rawModel;
       s.endpoint = String(p.getSync('endpoint', UserSettingsDefaults.ENDPOINT));
-      s.modelId = String(p.getSync('modelId', UserSettingsDefaults.MODEL_ID));
+      if (rawModel.length === 0 || (!migratedGemini4 && strippedModel === UserSettingsDefaults.LEGACY_MODEL_ID)) {
+        s.modelId = UserSettingsDefaults.MODEL_ID;
+        p.putSync('modelId', UserSettingsDefaults.MODEL_ID);
+        p.putSync('migratedGemini4Model', true);
+        p.flush().catch(() => {});
+      } else {
+        s.modelId = rawModel;
+        if (!migratedGemini4) {
+          p.putSync('migratedGemini4Model', true);
+          p.flush().catch(() => {});
+        }
+      }
       s.targetLanguageCode = SupportedLanguages.canonicalOrDefault(
         String(p.getSync('targetLanguageCode', UserSettingsDefaults.TARGET_LANGUAGE))
       );
@@ -119,6 +135,7 @@ export class UserSettingsRepository {
     try {
       p.putSync('endpoint', s.endpoint);
       p.putSync('modelId', s.modelId);
+      p.putSync('migratedGemini4Model', true);
       p.putSync('targetLanguageCode', s.targetLanguageCode);
       p.putSync('fontSizeFp', s.fontSizeFp);
       p.putSync('backgroundAlpha', s.backgroundAlpha);

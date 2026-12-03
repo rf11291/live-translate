@@ -33,11 +33,11 @@ jobs:
         env:
           SIGNING_KEYSTORE: ${{ secrets.SIGNING_KEYSTORE }}
         run: |
-          if [ -z "$SIGNING_KEYSTORE" ]; then
-            echo "::error::Secret SIGNING_KEYSTORE is not set. Add repo secrets: SIGNING_KEYSTORE (base64-encoded keystore), SIGNING_KEYSTORE_PASSWORD, SIGNING_KEY_ALIAS, SIGNING_KEY_PASSWORD."
-            exit 1
+          if [ -n "$SIGNING_KEYSTORE" ]; then
+            printf '%s' "$SIGNING_KEYSTORE" | base64 -d > "$RUNNER_TEMP/live-translate.keystore"
+          else
+            echo "::warning::Secret SIGNING_KEYSTORE is not set; falling back to build debug keystore."
           fi
-          printf '%s' "$SIGNING_KEYSTORE" | base64 -d > "$RUNNER_TEMP/live-translate.keystore"
 
       - name: Parse version from tag
         id: ver
@@ -81,13 +81,19 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
+          SIGN_ARGS=()
+          if [ -f "$RUNNER_TEMP/live-translate.keystore" ]; then
+            SIGN_ARGS+=(
+              -PKEYSTORE_FILE="$RUNNER_TEMP/live-translate.keystore"
+              -PKEYSTORE_PASSWORD="$SIGNING_KEYSTORE_PASSWORD"
+              -PKEY_ALIAS="$SIGNING_KEY_ALIAS"
+              -PKEY_PASSWORD="$SIGNING_KEY_PASSWORD"
+            )
+          fi
           ./gradlew :app:assembleRelease \
             -PVERSION_NAME="${{ steps.ver.outputs.version_name }}" \
             -PVERSION_CODE="${{ steps.ver.outputs.version_code }}" \
-            -PKEYSTORE_FILE="$RUNNER_TEMP/live-translate.keystore" \
-            -PKEYSTORE_PASSWORD="$SIGNING_KEYSTORE_PASSWORD" \
-            -PKEY_ALIAS="$SIGNING_KEY_ALIAS" \
-            -PKEY_PASSWORD="$SIGNING_KEY_PASSWORD" \
+            "${SIGN_ARGS[@]}" \
             --stacktrace
 
       - name: Locate APK

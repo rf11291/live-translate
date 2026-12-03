@@ -50,14 +50,24 @@
     <string name="settings_endpoint">API 端点</string>
     <string name="settings_api_key">API Key</string>
     <string name="settings_api_key_n">API Key %1$d</string>
-    <string name="settings_api_keys_hint">最多 10 个 Key。固定使用一个，报错或额度用完时自动切换到下一个。</string>
-    <string name="settings_model_id">模型 ID</string>
-    <string name="settings_show">显示</string>
-    <string name="settings_hide">隐藏</string>
-    <string name="settings_save_and_test">保存并测试连接</string>
-    <string name="settings_save_key_only">保存 API Key</string>
-    <string name="settings_add_key">添加</string>
+    <string name="settings_api_key_name">名称 / 备注（选填）</string>
+    <string name="settings_api_key_name_hint">如：主力号 / 免费号 %1$d</string>
+    <string name="settings_api_keys_section_title">API Key 列表（%1$d/%2$d）</string>
+    <string name="settings_api_keys_hint">最多配置 10 个 Key（名称 + Key）。固定使用一个，报错或额度耗尽时自动切换到下一个；支持单 Key 或全部测试（采用免费最低消耗模型检测首字延迟）。</string>
+    <string name="settings_model_id">实时翻译模型 ID</string>
+    <string name="settings_model_presets">快捷选择模型</string>
+    <string name="settings_model_gemini4_badge">Gemini 4（默认推荐）</string>
+    <string name="settings_model_gemini35_badge">Gemini 3.5 Preview</string>
+    <string name="settings_show">显示密钥</string>
+    <string name="settings_hide">隐藏密钥</string>
+    <string name="settings_save_and_test">保存并测试全部</string>
+    <string name="settings_save_and_test_single">保存并测试</string>
+    <string name="settings_test_single">测试</string>
+    <string name="settings_testing_single">测速…</string>
+    <string name="settings_save_key_only">仅保存配置</string>
+    <string name="settings_add_key">添加 API Key</string>
     <string name="settings_remove_key">删除</string>
+    <string name="settings_clear_key">清空</string>
     <string name="settings_testing">测试中…</string>
     <string name="settings_appearance">字幕外观</string>
     <string name="settings_font_size">字体大小 %1$d sp · 系统默认字体</string>
@@ -198,17 +208,21 @@
     <string name="test_ok_setup">连接成功：setupComplete / Ready</string>
     <string name="test_ok">连接成功</string>
     <string name="test_closed_no_setup">连接已关闭，未完成 setup</string>
-    <string name="test_connecting_hint">WebSocket 一直 Connecting：多半连不上 generativelanguage.googleapis.com（网络/代理/防火墙）。端点本身是正确的。</string>
+    <string name="test_connecting_hint">无法连接 generativelanguage.googleapis.com，请检查网络、代理或防火墙设置。</string>
     <string name="test_timeout">超时 %1$dms，状态=%2$s</string>
-    <string name="settings_test_running">测试中…</string>
-    <string name="settings_test_running_key">测试中… Key %1$d / %2$d</string>
-    <string name="settings_test_key_empty_fail">失败：API Key 为空</string>
-    <string name="settings_test_key_too_short">❌ Key %1$d：太短</string>
-    <string name="settings_test_key_ok">✅ Key %1$d 可用：%2$s</string>
-    <string name="settings_test_key_fail">❌ Key %1$d：%2$s</string>
-    <string name="settings_test_all_ok">全部 %1$d 个 Key 可用</string>
+    <string name="settings_test_running">正在测试（免费低耗模型）…</string>
+    <string name="settings_test_running_key">正在测试 %1$s（%2$d / %3$d）…</string>
+    <string name="settings_test_running_one">正在测试 %1$s…</string>
+    <string name="settings_test_key_empty_fail">请先填写要测试的 API Key</string>
+    <string name="settings_test_key_too_short">❌ %1$s：API Key 长度过短</string>
+    <string name="settings_test_key_ok">✅ %1$s：可用 · 首字延迟 %2$d ms（%3$s）</string>
+    <string name="settings_test_key_inline_ok">✅ 可用 · 首字延迟 %1$d ms · %2$s</string>
+    <string name="settings_test_key_inline_fail">❌ %1$s</string>
+    <string name="settings_test_key_fail">❌ %1$s：%2$s</string>
+    <string name="settings_test_all_ok">全部 %1$d 个 Key 可用（平均首字延迟 %2$d ms）</string>
+    <string name="settings_test_one_ok">测试通过 · 首字延迟 %1$d ms</string>
     <string name="settings_test_some_ok">%1$d / %2$d 个 Key 可用</string>
-    <string name="settings_test_hint">提示：请检查网络、端点、模型 ID 与 API Key。</string>
+    <string name="settings_test_hint">提示：请检查网络、API 端点与 API Key 是否有效。</string>
 
     <!-- Markdown 导出 -->
     <string name="export_title"># 翻译结果</string>
@@ -224,9 +238,4 @@
     <string name="msg_start_failed">启动失败：%1$s</string>
     <string name="msg_requesting_projection">请求录屏权限…</string>
     <string name="msg_key_saved">API Key 已保存</string>
-    <!-- Update check -->
-    <string name="update_title">发现新版本</string>
-    <string name="update_summary">实时翻译 %1$s 已发布（当前 %2$s），是否前往 GitHub Releases 下载？</string>
-    <string name="update_cancel">取消</string>
-    <string name="update_download">前往下载</string>
 </resources>

@@ -3,6 +3,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PendingAudioBuffer } from './PendingAudioBuffer';
+import { UserSettingsDefaults } from '../model/UserSettings';
 import { AppStrings } from '../util/AppStrings';
 
 const DOMAIN: number = 0x0001;
@@ -552,6 +553,9 @@ export class LiveTranslateClient {
     let model = config.modelId.trim();
     if (model.startsWith('models/')) {
       model = model.substring('models/'.length);
+    }
+    if (model.length === 0) {
+      model = UserSettingsDefaults.MODEL_ID;
     }
     const target = config.targetLanguageCode.trim().length > 0 ? config.targetLanguageCode.trim() : 'zh-Hans';
     const resumption: ResumptionPayload = config.resumptionHandle !== null

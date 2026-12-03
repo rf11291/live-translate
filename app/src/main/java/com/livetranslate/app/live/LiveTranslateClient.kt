@@ -25,6 +25,7 @@ import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import com.livetranslate.app.R
+import com.livetranslate.app.data.UserSettings
 import com.livetranslate.app.util.AppStrings
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -45,7 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * ```
  * {
  *   "setup": {
- *     "model": "models/gemini-3.5-live-translate-preview",
+ *     "model": "models/gemini-4-live-translate",
  *     "generationConfig": {
  *       "responseModalities": ["AUDIO"],
  *       "translationConfig": {
@@ -60,13 +61,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * ```
  */
 class LiveTranslateClient {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .pingInterval(15, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    private val client: OkHttpClient = sharedHttpClient
 
     @Volatile
     private var webSocket: WebSocket? = null
@@ -352,10 +347,6 @@ class LiveTranslateClient {
     fun destroy() {
         close()
         scope.cancel()
-        // Do not shutdown shared client dispatcher aggressively if reused; create per-instance is fine.
-        runCatching {
-            client.dispatcher.executorService.shutdown()
-        }
     }
 
     private fun closeInternal(intentional: Boolean, notify: Boolean) {
@@ -536,7 +527,9 @@ class LiveTranslateClient {
      *   resumption handle lets one session survive the ~10-minute connection cap.
      */
     private fun buildSetupMessage(config: SessionConfig): String {
-        val model = config.modelId.trim().removePrefix("models/")
+        val model = config.modelId.trim()
+            .removePrefix("models/")
+            .ifBlank { UserSettings.Defaults.MODEL_ID }
         val target = config.targetLanguageCode.trim().ifBlank { "zh-Hans" }
 
         val generationConfig = JSONObject()
@@ -597,6 +590,16 @@ class LiveTranslateClient {
 
     companion object {
         private const val TAG = "LiveTranslateClient"
+
+        internal val sharedHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
+                .pingInterval(15, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
 
         /** 16 kHz mono PCM16: 32 bytes per millisecond. */
         private const val BYTES_PER_MS_16K = 32

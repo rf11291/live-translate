@@ -8,7 +8,7 @@
 
 Looking for a Windows desktop version? Check out the [Windows version of Live Translate](https://github.com/luoxiaoxin123/live-translate-windows).
 
-**Android & HarmonyOS 7 (API 26)** app for **real-time subtitles** powered by [Google Gemini Live Translate](https://ai.google.dev/gemini-api/docs/live-api/live-translate) (model `gemini-3.5-live-translate-preview`).
+**Android & HarmonyOS 7 (API 26)** app for **real-time subtitles** powered by [Google Gemini Live Translate](https://ai.google.dev/gemini-api/docs/live-api/live-translate) (default next-gen model `gemini-4-live-translate`, compatible with `gemini-3.5-live-translate-preview`).
 
 The app can capture **other apps' playback**, the **microphone**, or both, send audio to the Live Translate API, and show a **draggable semi-transparent floating overlay**. Optional **translated speech** can play in parallel with the original audio. After you stop a session, you can export the source and translation as Markdown.
 
@@ -23,15 +23,16 @@ The **HarmonyOS 7** edition (under `harmony/`) is built natively with **ArkUI**,
 | **Platforms** | **Android 10+** (Jetpack Compose + MIUIX) and **HarmonyOS 7 / API 26** (native ArkUI + `HdsTabs` + `ImmersiveMaterial`, adaptive layout for `phone` / `tablet` / `2in1`) |
 | **Subtitles tab** | Target language (remembered; source is auto-detected), audio source, start / stop, status and preview |
 | **Audio source** | Media / microphone / media+mic (remembered; mic-only skips playback-capture permission) |
-| **Floating overlay** | Over other apps (`WindowManager` on Android; `WindowType.TYPE_FLOAT` + optional HarmonyOS 7 **Immersive Glass** on HarmonyOS); top control strip (move + lock + close) shows for 5s then tucks away — tap the captions to bring it back; lock enables click-through while keeping the closed-lock icon tappable to unlock; corner arc handle resizes the box (font size unchanged) |
+| **Floating overlay** | Over other apps (`WindowManager` on Android; `WindowType.TYPE_FLOAT` + optional HarmonyOS 7 **Immersive Glass** on HarmonyOS); after brief inactivity, the top bar, resize handle, and background smoothly fade to transparent so subtitles float cleanly without obstructing video — tap or drag to wake; lock enables click-through |
 | **Display modes** | Translation only, or bilingual (source + translation with a divider). If the audio is already in the target language, the overlay collapses to a single line |
 | **Auto-scroll** | Separate panes for source / translation; **scrolls one line only when a line wraps** (Android) / smoothly tracks the latest lines (HarmonyOS). Display text is split after sentence-ending punctuation once a line is long enough, so the stream stays readable |
 | **Audio capture** | Android: `MediaProjection` + `AudioPlaybackCapture` / `AudioRecord` → 16 kHz PCM<br>HarmonyOS: `AudioCapturer` (`SOURCE_TYPE_PLAYBACK_CAPTURE` + `requestPlaybackCaptureStart` / `SOURCE_TYPE_MIC`) → 16 kHz PCM |
-| **Live API** | WebSocket + `translationConfig`, aligned with the official Live Translate docs. Sliding-window context compression + session resumption with auto-reconnect, so long sessions survive the server's ~10-minute connection cap |
+| **Live API** | WebSocket + `translationConfig`, defaulting to `gemini-4-live-translate`. Sliding-window context compression + session resumption with auto-reconnect, so long sessions survive the server's ~10-minute connection cap |
 | **Translated voice** | Off by default; plays in parallel without pausing the video; volume up to **200%** (digital gain) |
-| **Multiple API keys** | Up to 10 keys; one key is used until it fails (e.g. invalid or out of quota), then the next takes over; connection test checks every key |
+| **Named API keys** | Up to 10 keys (`Name + Key`); active key stays fixed until it errors or hits quota; test individual keys or all keys via a free minimal-quota model with **First-Token Latency (TTFT)** |
+| **High refresh rate** | Requests maximum native display refresh rate (120Hz / 144Hz / 165Hz+) on app & overlay windows with zero-jank tab transitions |
 | **Export** | After stop, export this session as Markdown (Android: saved to Downloads; HarmonyOS: saved via system `DocumentViewPicker`) |
-| **Settings** | Endpoint / keys / model, connection test, font size, background opacity, HarmonyOS immersive glass toggle, permissions, about & update check |
+| **Settings** | Endpoint / named keys / model presets, TTFT test, font size, background opacity, HarmonyOS immersive glass toggle, permissions & about |
 | **Language** | Follows the system: Chinese device language → Chinese UI; otherwise → English |
 
 ---
@@ -72,12 +73,12 @@ The **HarmonyOS 7** edition (under `harmony/`) is built natively with **ArkUI**,
 ### 2. Configure API
 
 1. Open the app → **Settings**
-2. Enter one or more **API keys** (up to 10; `+` on the last row adds a field, `−` on non-first rows removes one)
+2. Enter one or more **API keys** (`Name + Key` cards, up to 10; tap **Test** on any individual card to test a single key)
 3. Defaults usually need no change:
    - **Endpoint:**  
      `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`
-   - **Model:** `gemini-3.5-live-translate-preview`
-4. Tap **Save and test connection** (tests every filled-in key)
+   - **Model:** `gemini-4-live-translate` (or switch via preset chips to `gemini-3.5-live-translate-preview`)
+4. Tap **Test** on an individual key or **Save & test** at the bottom (probes via a free minimal-quota model and reports First-Token Latency / TTFT)
 
 ### 3. Start subtitles
 
@@ -154,10 +155,9 @@ app/src/main/java/com/livetranslate/app/       # Android (Kotlin + Jetpack Compo
   service/      # Foreground session service
   overlay/      # Floating caption window
   audio/        # Media capture / mic / mix + translated audio playback
-  live/         # Live Translate WebSocket client
-  data/         # DataStore settings + multi API key storage
-  update/       # GitHub Release update checker
-  util/         # Transcript buffer, session Markdown export, etc.
+  live/         # Live Translate WebSocket client & low-quota TTFT tester
+  data/         # DataStore settings + named multi API key storage
+  util/         # High refresh-rate helper, transcript buffer, Markdown export, etc.
 
 harmony/entry/src/main/ets/                    # HarmonyOS 7 (ArkTS + native ArkUI)
   pages/        # Main entry (HdsTabs), floating subtitle & unlock overlay pages
@@ -165,9 +165,8 @@ harmony/entry/src/main/ets/                    # HarmonyOS 7 (ArkTS + native Ark
   service/      # Session manager & continuous background task keep-alive
   overlay/      # Global floating window (TYPE_FLOAT) controller & shared state
   audio/        # Playback capture, mic, resampler, PCM mixer & translated audio player
-  live/         # Live Translate WebSocket client & reconnect audio buffer
-  data/         # Preferences settings & AssetStoreKit multi API key storage
-  update/       # GitHub Release update checker
+  live/         # Live Translate WebSocket client, reconnect buffer & TTFT tester
+  data/         # Preferences settings & AssetStoreKit named multi API key storage
   util/         # Transcript buffer, line breaker, Markdown export, strings
 ```
 

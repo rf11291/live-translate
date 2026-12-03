@@ -92,11 +92,13 @@ class SubtitleOverlayController(
     private var unlockWindowWidthPx = 0
     private var unlockWindowHeightPx = 0
 
-    /** Top control strip (grabber + lock + close): reveal on tap, auto-hide when idle. */
+    /** Top control strip + backdrop: reveal on interaction, auto-fade to transparent when idle. */
     private val controlsHandler = Handler(Looper.getMainLooper())
     private var controlsShown = false
     private var grabberRowHeightPx = 0
     private var rowAnimator: ValueAnimator? = null
+    private var backdropFactor = 1f
+    private var backdropAnimator: ValueAnimator? = null
 
     /**
      * Set when a touch began on an interactive child (grabber / resize handle /
@@ -162,9 +164,11 @@ class SubtitleOverlayController(
             gravity = Gravity.TOP or Gravity.START
             this.x = x
             this.y = y
+            applyMaxRefreshRate(this)
         }
         layoutParams = params
 
+        backdropFactor = 1f
         val view = buildOverlayView(density)
         rootView = view
         windowManager.addView(view, params)
@@ -172,14 +176,24 @@ class SubtitleOverlayController(
         applySettingsToViews()
         applyTranscriptsToViews()
         persistGeometry()
-        // Control strip greets the user for 5s, then tucks itself away.
+        // Control strip + backdrop greet the user, then fade transparent when idle.
         revealControlsTemporarily()
     }
 
     fun updateSettings(value: UserSettings) {
         val bilingualChanged = value.bilingual != settings.bilingual
         val fontChanged = value.fontSizeSp != settings.fontSizeSp
+        val alphaChanged = value.backgroundAlpha != settings.backgroundAlpha
         settings = value
+        if (alphaChanged || bilingualChanged || fontChanged) {
+            if (isLocked) {
+                animateBackdropTo(1f)
+                controlsHandler.removeCallbacks(dimUnlockRunnable)
+                controlsHandler.postDelayed(dimUnlockRunnable, LOCK_IDLE_DIM_DELAY_MS)
+            } else if (rootView != null) {
+                revealControlsTemporarily()
+            }
+        }
         applySettingsToViews()
         applyLayoutMode()
         if (bilingualChanged || fontChanged) {
@@ -220,7 +234,12 @@ class SubtitleOverlayController(
         rowAnimator?.removeAllListeners()
         rowAnimator?.cancel()
         rowAnimator = null
+        backdropAnimator?.removeAllListeners()
+        backdropAnimator?.cancel()
+        backdropAnimator = null
+        backdropFactor = 1f
         grabberRow?.animate()?.cancel()
+        resizeHandle?.animate()?.cancel()
         removeUnlockWindow()
         val view = rootView ?: return
         runCatching { windowManager.removeView(view) }
@@ -298,6 +317,7 @@ class SubtitleOverlayController(
                 gravity = Gravity.TOP or Gravity.LEFT
                 x = bounds.x
                 y = bounds.y
+                applyMaxRefreshRate(this)
             }
 
             // Add the touchable unlock window first; if WindowManager rejects it
@@ -359,7 +379,12 @@ class SubtitleOverlayController(
                 this.locked = false
                 contentDescription = context.getString(R.string.overlay_lock)
             }
-            resizeHandle?.visibility = View.VISIBLE
+            resizeHandle?.apply {
+                animate().cancel()
+                visibility = View.VISIBLE
+                alpha = 1f
+            }
+            animateBackdropTo(1f)
             grabberRow?.let { row ->
                 cancelRowAnimations(row)
                 row.isEnabled = true
@@ -378,6 +403,7 @@ class SubtitleOverlayController(
     private val dimUnlockRunnable = Runnable {
         if (!isLocked) return@Runnable
         unlockWindowView?.animate()?.alpha(LOCK_IDLE_ALPHA)?.setDuration(240)?.start()
+        animateBackdropTo(0f)
     }
 
     private fun removeUnlockWindow() {
@@ -391,7 +417,8 @@ class SubtitleOverlayController(
 
     private fun updateUnlockBackdrop() {
         val bg = unlockWindowView?.background as? GradientDrawable ?: return
-        val alpha = (unlockBadgeBackdropAlpha(settings.backgroundAlpha) * 255).roundToInt()
+        val visibleBgAlpha = settings.backgroundAlpha * backdropFactor.coerceIn(0f, 1f)
+        val alpha = (unlockBadgeBackdropAlpha(visibleBgAlpha) * 255).roundToInt()
         bg.setColor(Color.argb(alpha, 0, 0, 0))
     }
 
@@ -497,6 +524,14 @@ class SubtitleOverlayController(
      */
     private fun revealControlsTemporarily() {
         if (rootView == null || isLocked) return
+        animateBackdropTo(1f)
+        resizeHandle?.let { handle ->
+            handle.animate().cancel()
+            handle.visibility = View.VISIBLE
+            if (handle.alpha < 1f) {
+                handle.animate().alpha(1f).setDuration(180).start()
+            }
+        }
         if (!controlsShown) {
             controlsShown = true
             val row = grabberRow ?: return
@@ -523,10 +558,16 @@ class SubtitleOverlayController(
         scheduleControlsHide()
     }
 
-    /** Keep the strip visible while the user is actively dragging it. */
+    /** Keep the strip + backdrop visible while the user is actively dragging/resizing. */
     private fun holdControlsVisible() {
         if (isLocked) return
         controlsHandler.removeCallbacks(hideControlsRunnable)
+        animateBackdropTo(1f)
+        resizeHandle?.apply {
+            animate().cancel()
+            visibility = View.VISIBLE
+            alpha = 1f
+        }
         if (!controlsShown) {
             controlsShown = true
             val row = grabberRow ?: return
@@ -560,6 +601,11 @@ class SubtitleOverlayController(
         val row = grabberRow ?: return
         controlsShown = false
         cancelRowAnimations(row)
+        animateBackdropTo(0f)
+        resizeHandle?.let { handle ->
+            handle.animate().cancel()
+            handle.animate().alpha(0f).setDuration(220).start()
+        }
         val lp = row.layoutParams as? LinearLayout.LayoutParams ?: return
         val startH = row.height.coerceIn(0, grabberRowHeightPx)
         row.animate().alpha(0f).setDuration(140).start()
@@ -585,6 +631,48 @@ class SubtitleOverlayController(
             })
             start()
         }
+    }
+
+    private fun animateBackdropTo(targetFactor: Float) {
+        val clampedTarget = targetFactor.coerceIn(0f, 1f)
+        backdropAnimator?.removeAllListeners()
+        backdropAnimator?.cancel()
+        backdropAnimator = null
+        val start = backdropFactor
+        if (kotlin.math.abs(start - clampedTarget) < 0.01f) {
+            backdropFactor = clampedTarget
+            applyBackdropColor()
+            return
+        }
+        backdropAnimator = ValueAnimator.ofFloat(start, clampedTarget).apply {
+            duration = if (clampedTarget > start) 180L else 280L
+            addUpdateListener { a ->
+                backdropFactor = (a.animatedValue as Float).coerceIn(0f, 1f)
+                applyBackdropColor()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    backdropFactor = clampedTarget
+                    applyBackdropColor()
+                    backdropAnimator = null
+                }
+            })
+            start()
+        }
+    }
+
+    private fun applyBackdropColor() {
+        val effectiveWindowAlpha = if (isLocked) lockedWindowAlpha else 1f
+        val bgAlpha = effectiveIdleBackdropAlpha(
+            userBackgroundAlpha = settings.backgroundAlpha,
+            windowAlpha = effectiveWindowAlpha,
+            idleFactor = backdropFactor,
+        )
+        val alphaByte = (bgAlpha * 255).roundToInt().coerceIn(0, 255)
+        (rootView?.background as? GradientDrawable)?.setColor(Color.argb(alphaByte, 0, 0, 0))
+        val dividerAlpha = (24 + 46 * backdropFactor.coerceIn(0f, 1f)).roundToInt().coerceIn(0, 255)
+        dividerView?.setBackgroundColor(Color.argb(dividerAlpha, 255, 255, 255))
+        updateUnlockBackdrop()
     }
 
     private fun clampAndApply(persist: Boolean, reason: String) {
@@ -626,6 +714,29 @@ class SubtitleOverlayController(
             if (persist || screenChanged) {
                 persistGeometry()
             }
+        }
+    }
+
+    private fun applyMaxRefreshRate(params: WindowManager.LayoutParams) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                context.display
+            } else {
+                windowManager.defaultDisplay
+            } ?: return
+            val modes = display.supportedModes
+            if (modes.isEmpty()) return
+            val active = display.mode
+            val sameResBest = modes
+                .filter {
+                    it.physicalWidth == active.physicalWidth &&
+                        it.physicalHeight == active.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+            val best = sameResBest ?: modes.maxByOrNull { it.refreshRate } ?: return
+            params.preferredDisplayModeId = best.modeId
+            params.preferredRefreshRate = best.refreshRate
         }
     }
 
@@ -818,9 +929,10 @@ class SubtitleOverlayController(
         inputScroll = inScroll
 
         val input = TextView(context).apply {
-            setTextColor(Color.argb(200, 255, 255, 255))
+            setTextColor(Color.argb(215, 255, 255, 255))
             typeface = Typeface.DEFAULT
             setLineSpacing(0f, 1.15f)
+            setShadowLayer(4f * density, 0f, 1f * density, Color.argb(215, 0, 0, 0))
             // No maxLines — grow and scroll
             text = ""
         }
@@ -869,6 +981,7 @@ class SubtitleOverlayController(
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT
             setLineSpacing(0f, 1.15f)
+            setShadowLayer(4.5f * density, 0f, 1f * density, Color.argb(228, 0, 0, 0))
             text = "…"
         }
         outputView = output
@@ -1084,11 +1197,7 @@ class SubtitleOverlayController(
     }
 
     private fun applySettingsToViews() {
-        val effectiveWindowAlpha = if (isLocked) lockedWindowAlpha else 1f
-        val bgAlpha = compensatedBackgroundAlpha(settings.backgroundAlpha, effectiveWindowAlpha)
-        val alphaByte = (bgAlpha * 255).roundToInt().coerceIn(0, 255)
-        (rootView?.background as? GradientDrawable)?.setColor(Color.argb(alphaByte, 0, 0, 0))
-        updateUnlockBackdrop()
+        applyBackdropColor()
         inputView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, settings.fontSizeSp * 0.9f)
         outputView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, settings.fontSizeSp)
     }
@@ -1188,6 +1297,8 @@ class SubtitleOverlayController(
     private inner class MoveTouchListener : View.OnTouchListener {
         private var lastX = 0f
         private var lastY = 0f
+        private var dragScreenW = 0
+        private var dragScreenH = 0
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouch(v: View, event: MotionEvent): Boolean {
@@ -1199,6 +1310,9 @@ class SubtitleOverlayController(
                     MotionEvent.ACTION_DOWN -> {
                         holdControlsVisible()
                         suppressNextToggle = true
+                        val (sw, sh, _) = screenMetrics()
+                        dragScreenW = sw
+                        dragScreenH = sh
                         clampAndApply(persist = false, reason = "move-down")
                         lastX = event.rawX
                         lastY = event.rawY
@@ -1209,7 +1323,8 @@ class SubtitleOverlayController(
                         val dy = event.rawY - lastY
                         lastX = event.rawX
                         lastY = event.rawY
-                        val (screenW, screenH, _) = screenMetrics()
+                        val screenW = if (dragScreenW > 0) dragScreenW else screenMetrics().first
+                        val screenH = if (dragScreenH > 0) dragScreenH else screenMetrics().second
                         params.width = clampWidth(params.width, screenW)
                         params.height = clampHeight(params.height, screenH)
                         params.x = safeCoerce(
@@ -1246,6 +1361,8 @@ class SubtitleOverlayController(
     private inner class ResizeTouchListener : View.OnTouchListener {
         private var lastX = 0f
         private var lastY = 0f
+        private var resizeScreenW = 0
+        private var resizeScreenH = 0
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouch(v: View, event: MotionEvent): Boolean {
@@ -1255,7 +1372,11 @@ class SubtitleOverlayController(
             return try {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        holdControlsVisible()
                         suppressNextToggle = true
+                        val (sw, sh, _) = screenMetrics()
+                        resizeScreenW = sw
+                        resizeScreenH = sh
                         clampAndApply(persist = false, reason = "resize-down")
                         lastX = event.rawX
                         lastY = event.rawY
@@ -1266,7 +1387,8 @@ class SubtitleOverlayController(
                         val dy = event.rawY - lastY
                         lastX = event.rawX
                         lastY = event.rawY
-                        val (screenW, screenH, _) = screenMetrics()
+                        val screenW = if (resizeScreenW > 0) resizeScreenW else screenMetrics().first
+                        val screenH = if (resizeScreenH > 0) resizeScreenH else screenMetrics().second
                         val maxW = max(MIN_WIDTH_PX, screenW - params.x - EDGE_MARGIN_PX)
                         val maxH = max(
                             MIN_HEIGHT_PX,
@@ -1282,6 +1404,7 @@ class SubtitleOverlayController(
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         clampAndApply(persist = true, reason = "resize-up")
                         persistGeometry()
+                        scheduleControlsHide()
                         true
                     }
                     else -> false
@@ -1313,7 +1436,7 @@ class SubtitleOverlayController(
         private const val MIN_WIDTH_PX = 200
         private const val MIN_HEIGHT_PX = 80
         private const val EDGE_MARGIN_PX = 8
-        private const val CONTROLS_AUTO_HIDE_MS = 5_000L
+        private const val CONTROLS_AUTO_HIDE_MS = 4_000L
         private const val LOCK_IDLE_DIM_DELAY_MS = 2_500L
         private const val LOCK_IDLE_ALPHA = 0.55f
         private const val DEFAULT_MAX_OBSCURING_OPACITY = 0.8f
@@ -1356,6 +1479,20 @@ class SubtitleOverlayController(
             } else {
                 clamped
             }
+        }
+
+        /**
+         * Effective backdrop drawable alpha factoring in the idle auto-fade
+         * factor (`1f` while active, `0f` when idle/hidden).
+         */
+        fun effectiveIdleBackdropAlpha(
+            userBackgroundAlpha: Float,
+            windowAlpha: Float,
+            idleFactor: Float,
+        ): Float {
+            val scaled = userBackgroundAlpha.coerceIn(0f, MAX_BACKGROUND_ALPHA) *
+                idleFactor.coerceIn(0f, 1f)
+            return compensatedBackgroundAlpha(scaled, windowAlpha)
         }
 
         /**

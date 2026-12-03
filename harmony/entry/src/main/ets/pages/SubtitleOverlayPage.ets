@@ -13,6 +13,7 @@ struct SubtitleOverlayPage {
   @StorageProp(OverlayStorageKeys.IMMERSIVE_GLASS) immersiveGlass: boolean = true;
   @StorageProp(OverlayStorageKeys.LOCKED) locked: boolean = false;
   @StorageProp(OverlayStorageKeys.CONTROLS_VISIBLE) controlsVisible: boolean = true;
+  @StorageProp(OverlayStorageKeys.BACKDROP_VISIBLE) backdropVisible: boolean = true;
 
   private readonly inputScroller: Scroller = new Scroller();
   private readonly outputScroller: Scroller = new Scroller();
@@ -61,6 +62,9 @@ struct SubtitleOverlayPage {
   }
 
   private backdropColor(): string {
+    if (!this.backdropVisible) {
+      return 'rgba(10, 12, 18, 0.000)';
+    }
     const clamped = Math.max(0, Math.min(0.95, this.bgAlpha));
     // When HarmonyOS 7 immersive glass is enabled, tint slightly lighter so the
     // frosted spatial refraction remains visible without sacrificing contrast.
@@ -69,14 +73,14 @@ struct SubtitleOverlayPage {
   }
 
   private computeBorderColor(): string {
-    if (this.bgAlpha < 0.08 && !this.immersiveGlass) {
+    if (!this.backdropVisible || (this.bgAlpha < 0.08 && !this.immersiveGlass)) {
       return 'rgba(255, 255, 255, 0.0)';
     }
     return this.immersiveGlass ? 'rgba(255, 255, 255, 0.24)' : 'rgba(255, 255, 255, 0.10)';
   }
 
   private getOverlayImmersiveMaterial(): uiMaterial.Material | undefined {
-    if (!this.immersiveGlass || this.bgAlpha < 0.05) {
+    if (!this.backdropVisible || !this.immersiveGlass || this.bgAlpha < 0.05) {
       return undefined;
     }
     try {
@@ -94,7 +98,7 @@ struct SubtitleOverlayPage {
   }
 
   private fallbackBackdropBlur(): number {
-    if (!this.immersiveGlass || this.bgAlpha < 0.05) {
+    if (!this.backdropVisible || !this.immersiveGlass || this.bgAlpha < 0.05) {
       return 0;
     }
     try {
@@ -205,8 +209,8 @@ struct SubtitleOverlayPage {
               .fontColor('rgba(255, 255, 255, 0.80)')
               .lineHeight(Math.round(this.fontSizeFp * 1.12))
               .textShadow({
-                radius: this.bgAlpha < 0.35 ? 6 : 2,
-                color: 'rgba(0, 0, 0, 0.72)',
+                radius: (!this.backdropVisible || this.bgAlpha < 0.35) ? 6 : 2,
+                color: 'rgba(0, 0, 0, 0.82)',
                 offsetX: 0,
                 offsetY: 1
               })
@@ -220,7 +224,7 @@ struct SubtitleOverlayPage {
           Divider()
             .width('100%')
             .strokeWidth(0.8)
-            .color('rgba(255, 255, 255, 0.28)')
+            .color(this.backdropVisible ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.14)')
             .margin({ top: 4, bottom: 4 })
         }
 
@@ -233,8 +237,8 @@ struct SubtitleOverlayPage {
             .fontColor(Color.White)
             .lineHeight(Math.round(this.fontSizeFp * 1.24))
             .textShadow({
-              radius: this.bgAlpha < 0.35 ? 6 : 2,
-              color: 'rgba(0, 0, 0, 0.78)',
+              radius: (!this.backdropVisible || this.bgAlpha < 0.35) ? 6 : 2,
+              color: 'rgba(0, 0, 0, 0.86)',
               offsetX: 0,
               offsetY: 1
             })
@@ -261,6 +265,8 @@ struct SubtitleOverlayPage {
           .width(24)
           .height(24)
           .margin({ right: 2, bottom: 2 })
+          .opacity(this.controlsVisible ? 1 : 0)
+          .animation({ duration: 220, curve: Curve.EaseOut })
           .onReady(() => {
             this.drawCornerArc();
           })
@@ -296,9 +302,10 @@ struct SubtitleOverlayPage {
     .backgroundColor(this.backdropColor())
     .backdropBlur(this.fallbackBackdropBlur())
     .border({
-      width: this.bgAlpha >= 0.05 || this.immersiveGlass ? 0.5 : 0,
+      width: this.backdropVisible && (this.bgAlpha >= 0.05 || this.immersiveGlass) ? 0.5 : 0,
       color: this.computeBorderColor()
     })
+    .animation({ duration: 240, curve: Curve.EaseOut })
     .systemMaterial(this.getOverlayImmersiveMaterial())
   }
 }

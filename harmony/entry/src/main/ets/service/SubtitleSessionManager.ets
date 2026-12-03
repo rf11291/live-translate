@@ -99,6 +99,8 @@ export class SubtitleSessionManager {
   private accumulatedOutput: string = '';
   private fullInput: string = '';
   private fullOutput: string = '';
+  private cachedInputDisplay: string = '';
+  private cachedOutputDisplay: string = '';
 
   private lastPreviewAtMs: number = 0;
   private pendingPreviewInput: string | null = null;
@@ -159,6 +161,8 @@ export class SubtitleSessionManager {
       this.accumulatedOutput = '';
       this.fullInput = '';
       this.fullOutput = '';
+      this.cachedInputDisplay = '';
+      this.cachedOutputDisplay = '';
       this.lastPreviewAtMs = 0;
       this.pendingPreviewInput = null;
       this.pendingPreviewOutput = null;
@@ -468,10 +472,14 @@ export class SubtitleSessionManager {
     if (next === null || this.failedKeys.has(next)) {
       return false;
     }
-    hilog.warn(DOMAIN, TAG, 'API key failed; switching to next key');
+    const nextLabel = this.apiKeyStore.displayNameForKey(next);
+    hilog.warn(DOMAIN, TAG, 'API key failed; switching to %{public}s', nextLabel);
     this.currentApiKey = next;
     this.liveClient?.forgetResumptionHandle();
-    this.setStatus(SessionStatus.STARTING, AppStrings.format('status_switching_key', message));
+    this.setStatus(
+      SessionStatus.STARTING,
+      AppStrings.format('status_switching_key', `${message} → ${nextLabel}`)
+    );
     this.connectLive();
     return true;
   }
@@ -563,10 +571,16 @@ export class SubtitleSessionManager {
   }
 
   private publishCaptionUpdate(inputChanged: boolean, outputChanged: boolean): void {
-    const inDisplay = TranscriptLineBreaker.format(this.accumulatedInput);
-    const outDisplay = TranscriptLineBreaker.format(this.accumulatedOutput);
+    if (inputChanged) {
+      this.cachedInputDisplay = TranscriptLineBreaker.format(this.accumulatedInput);
+    }
+    if (outputChanged) {
+      this.cachedOutputDisplay = TranscriptLineBreaker.format(this.accumulatedOutput);
+    }
     if (this.sameLanguageMode.enabled) {
-      const line = inDisplay.trim().length > 0 ? inDisplay : outDisplay;
+      const line = this.cachedInputDisplay.trim().length > 0
+        ? this.cachedInputDisplay
+        : this.cachedOutputDisplay;
       this.overlay.updateTranscripts('', line);
       const previewLine = this.formatPreviewText(
         this.accumulatedInput.trim().length > 0 ? this.accumulatedInput : this.accumulatedOutput,
@@ -575,8 +589,8 @@ export class SubtitleSessionManager {
       this.publishPreview('', previewLine);
     } else {
       this.overlay.updateTranscripts(
-        inputChanged ? inDisplay : null,
-        outputChanged ? outDisplay : null
+        inputChanged ? this.cachedInputDisplay : null,
+        outputChanged ? this.cachedOutputDisplay : null
       );
       this.publishPreview(
         inputChanged ? this.formatPreviewText(this.accumulatedInput, 200) : null,
