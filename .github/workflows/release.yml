@@ -7,6 +7,13 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.4.6)"
+        required: true
+        default: "v0.4.6"
+        type: string
 
 permissions:
   contents: write
@@ -23,6 +30,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       # Fresh CI VMs regenerate a random debug keystore per run, which gives
       # every release a different signature and forces users to uninstall
@@ -42,7 +51,7 @@ jobs:
       - name: Parse version from tag
         id: ver
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           # v0.1.0 -> 0.1.0
           VERSION_NAME="${TAG#v}"
           # Monotonic code for this repo (run number is fine for GitHub-only releases)
@@ -127,11 +136,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Parse version from tag
         id: ver
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           VERSION_NAME="${TAG#v}"
           VERSION_CODE=$((1000000 + GITHUB_RUN_NUMBER))
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
