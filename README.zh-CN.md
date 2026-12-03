@@ -23,13 +23,13 @@ App 可捕获**其它应用正在播放的声音**、**麦克风**或两者混�
 | **多端支持** | **Android 10+**（Jetpack Compose + MIUIX）与 **HarmonyOS 7 / API 26**（原生 ArkUI + `HdsTabs` + 沉浸光感，响应式适配 `phone` / `tablet` / `2in1`） |
 | **字幕页** | 目标语言（会记住；源语言由接口自动检测）、声音来源、启动/停止、状态与预览 |
 | **声音来源** | 媒体音 / 麦克风 / 媒体+麦克风（会记住；纯麦克风不弹内录授权） |
-| **悬浮字幕** | 盖在其它 App 上（Android 使用 `WindowManager`；鸿蒙使用 `WindowType.TYPE_FLOAT` 并支持 HarmonyOS 7 **沉浸光感**玻璃底）；停止操作一段时间后自动收起控制条并将背景、边框与缩放把手平滑透明化隐藏，仅保留带清晰文字阴影的悬浮字幕不遮挡画面；点按或拖动即可重新唤出；支持锁定点击穿透 |
+| **悬浮字幕** | 盖在其它 App 上（Android 使用 `WindowManager`；鸿蒙使用 `WindowType.TYPE_FLOAT` 并支持 HarmonyOS 7 **沉浸光感**玻璃底）；自适应记忆**横屏 / 竖屏**各自独立尺寸与位置；停止操作一段时间后自动收起控制条，并将背景、边框、分隔线、缩放把手及**锁定按钮** 100% 全透明隐藏（防止 OLED 烧屏与视觉干扰），触摸对应区域即可唤出 |
 | **显示模式** | 仅译文，或双语（原文 + 译文，中间横线分隔）。若原声已是目标语言，悬浮窗自动收成一行 |
 | **自动滚动** | 原文区 / 译文区各自滚动；Android **只有换行时才滚一行**避免抖动，鸿蒙平滑跟随最新行。展示时会按句末标点后处理换行，并设最小字数门槛，避免碎句连跳 |
 | **音频采集** | Android：`MediaProjection` + `AudioPlaybackCapture` / `AudioRecord` → 16 kHz PCM<br>HarmonyOS：`AudioCapturer`（`SOURCE_TYPE_PLAYBACK_CAPTURE` + `requestPlaybackCaptureStart` / `SOURCE_TYPE_MIC`）→ 16 kHz PCM |
 | **Live API** | WebSocket + `translationConfig`，默认使用 `gemini-4-live-translate`。启用滑动窗口上下文压缩 + 会话续接自动重连，长会话可跨过服务端约 10 分钟的连接上限 |
 | **译音** | 默认关闭；与原声并行、不暂停视频；音量最高可到 **200%**（数字增益） |
-| **多 API Key（名称 + Key）** | 最多 10 个命名 Key；固定使用一个，报错或额度耗尽时自动切换到下一个；支持**单个 Key 独立测试**与全部测试，采用免费且额度消耗最低的模型检测**首字延迟（TTFT）** |
+| **多 API Key（名称 + Key）** | 最多 50 个命名 Key，支持**批量导入 / 导出**（多行文本与 JSON）及删除二次确认；固定使用一个，报错或额度耗尽时自动切换到下一个；支持**单个 Key 独立测试**与全部测试，默认采用高免费配额 `gemini-3.5-flash-lite` 检测**首字延迟（TTFT）**，并支持自定义测试模型 |
 | **高刷流畅度** | 解锁主界面与悬浮窗最高原生屏幕刷新率（120Hz / 144Hz / 165Hz+），消除滑动条与切换标签页卡顿 |
 | **导出** | 停止后导出本次翻译为 Markdown（Android 保存到系统下载目录；鸿蒙通过系统 `DocumentViewPicker` 选择保存位置） |
 | **设置** | 端点 / 命名 Key / 模型快捷切换、连接与首字延迟测试、字号与背景透明度、鸿蒙沉浸光感开关、权限与关于 |
@@ -73,12 +73,13 @@ App 可捕获**其它应用正在播放的声音**、**麦克风**或两者混�
 ### 2. 配置 API
 
 1. 打开 App → **设置**
-2. 填入一个或多个 **API Key**（支持自定义「名称 + Key」，最多 10 个；每张卡片支持单独点击 **测试**）
+2. 填入一个或多个 **API Key**（支持自定义「名称 + Key」，最多 50 个，支持**批量导入 / 导出**；每张卡片支持单独点击 **测试**，删除带二次确认）
 3. 默认一般不用改：
    - **端点：**  
      `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`
    - **模型：** `gemini-4-live-translate`（亦可通过预设标签一键切换 `gemini-3.5-live-translate-preview`）
-4. 点单个 Key 的 **测试** 或底部 **保存并测试**（自动使用免费最低消耗模型检测可用性与首字延迟 TTFT）
+   - **测试模型：** 默认 `gemini-3.5-flash-lite`（免费额度高、稳定低延迟，亦支持自定义任意文本模型 ID）
+4. 点单个 Key 的 **测试** 或底部 **保存并测试**（检测可用性与首字延迟 TTFT）
 
 ### 3. 启动字幕
 

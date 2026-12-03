@@ -1,5 +1,8 @@
 package com.livetranslate.app.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -22,10 +25,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -43,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
@@ -171,11 +178,18 @@ fun SettingsScreen(
     }
 }
 
+private data class PendingDeleteTarget(
+    val rowId: Long,
+    val label: String,
+    val isClearOnly: Boolean,
+)
+
 @Composable
 private fun ApiConnectionCard(
     viewModel: SettingsViewModel,
     fieldColors: TextFieldColors,
 ) {
+    val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val keyRows by viewModel.keyRows.collectAsStateWithLifecycle()
     val testResult by viewModel.testResult.collectAsStateWithLifecycle()
@@ -187,7 +201,15 @@ private fun ApiConnectionCard(
     var modelField by remember {
         mutableStateOf(TextFieldValue(settings.modelId, TextRange(settings.modelId.length)))
     }
+    var testModelField by remember {
+        mutableStateOf(TextFieldValue(settings.testModelId, TextRange(settings.testModelId.length)))
+    }
     var revealAllKeys by remember { mutableStateOf(false) }
+
+    var pendingDelete by remember { mutableStateOf<PendingDeleteTarget?>(null) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var pendingReplaceRaw by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(settings.endpoint) {
         if (settings.endpoint.isNotBlank() && endpointField.text.trim() != settings.endpoint) {
@@ -197,6 +219,11 @@ private fun ApiConnectionCard(
     LaunchedEffect(settings.modelId) {
         if (settings.modelId.isNotBlank() && modelField.text.trim() != settings.modelId) {
             modelField = TextFieldValue(settings.modelId, TextRange(settings.modelId.length))
+        }
+    }
+    LaunchedEffect(settings.testModelId) {
+        if (settings.testModelId.isNotBlank() && testModelField.text.trim() != settings.testModelId) {
+            testModelField = TextFieldValue(settings.testModelId, TextRange(settings.testModelId.length))
         }
     }
 
@@ -226,7 +253,7 @@ private fun ApiConnectionCard(
                 colors = fieldColors,
             )
 
-            // ---- Model ID + Gemini 4 / 3.5 quick preset chips ----
+            // ---- Live Translate Model ID + Gemini 4 / 3.5 quick preset chips ----
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = modelField,
@@ -271,7 +298,63 @@ private fun ApiConnectionCard(
                 }
             }
 
-            // ---- Named API Keys Form Header ----
+            // ---- Custom Test Model ID + presets (default gemini-3.5-flash-lite) ----
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = testModelField,
+                    onValueChange = { v ->
+                        testModelField = v
+                        viewModel.updateDebounced(200L) { it.copy(testModelId = v.text.trim()) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { androidx.compose.material3.Text(stringResource(R.string.settings_test_model_id)) },
+                    placeholder = { androidx.compose.material3.Text(UserSettings.Defaults.TEST_MODEL_ID) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                )
+
+                val currentTestNorm = testModelField.text.trim().removePrefix("models/")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ModelPresetChip(
+                        label = stringResource(R.string.settings_test_model_flash_lite_badge),
+                        selected = currentTestNorm == UserSettings.Defaults.TEST_MODEL_ID ||
+                            currentTestNorm.isEmpty(),
+                        onClick = {
+                            val next = UserSettings.Defaults.TEST_MODEL_ID
+                            testModelField = TextFieldValue(next, TextRange(next.length))
+                            viewModel.update { it.copy(testModelId = next) }
+                        },
+                        modifier = Modifier.weight(1.35f),
+                    )
+                    ModelPresetChip(
+                        label = stringResource(R.string.settings_test_model_hydrogen_badge),
+                        selected = currentTestNorm == "gemini-4-hydrogen",
+                        onClick = {
+                            val next = "gemini-4-hydrogen"
+                            testModelField = TextFieldValue(next, TextRange(next.length))
+                            viewModel.update { it.copy(testModelId = next) }
+                        },
+                        modifier = Modifier.weight(0.85f),
+                    )
+                    ModelPresetChip(
+                        label = stringResource(R.string.settings_test_model_38_flash_badge),
+                        selected = currentTestNorm == "gemini-3.8-flash",
+                        onClick = {
+                            val next = "gemini-3.8-flash"
+                            testModelField = TextFieldValue(next, TextRange(next.length))
+                            viewModel.update { it.copy(testModelId = next) }
+                        },
+                        modifier = Modifier.weight(0.8f),
+                    )
+                }
+            }
+
+            // ---- Named API Keys Form Header + Batch Import / Export ----
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -288,36 +371,46 @@ private fun ApiConnectionCard(
                     color = MiuixTheme.colorScheme.onSurface,
                 )
                 Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { revealAllKeys = !revealAllKeys }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = if (revealAllKeys) {
+                    ActionPill(
+                        icon = Icons.Outlined.FileDownload,
+                        label = stringResource(R.string.settings_batch_import),
+                        enabled = !testing,
+                        onClick = { showImportDialog = true },
+                    )
+                    ActionPill(
+                        icon = Icons.Outlined.FileUpload,
+                        label = stringResource(R.string.settings_batch_export),
+                        enabled = !testing,
+                        onClick = {
+                            if (viewModel.currentCleanedEntries().isEmpty()) {
+                                viewModel.notifyMessage(
+                                    "❌ ${context.getString(R.string.settings_batch_export_empty)}",
+                                )
+                            } else {
+                                showExportDialog = true
+                            }
+                        },
+                    )
+                    ActionPill(
+                        icon = if (revealAllKeys) {
                             Icons.Outlined.VisibilityOff
                         } else {
                             Icons.Outlined.Visibility
                         },
-                        contentDescription = null,
-                        tint = Booth.Accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = stringResource(
+                        label = stringResource(
                             if (revealAllKeys) R.string.settings_hide else R.string.settings_show,
                         ),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Booth.Accent,
+                        enabled = true,
+                        onClick = { revealAllKeys = !revealAllKeys },
                     )
                 }
             }
 
             Text(
-                text = stringResource(R.string.settings_api_keys_hint),
+                text = stringResource(R.string.settings_api_keys_hint, ApiKeyStore.MAX_KEYS),
                 fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
@@ -326,6 +419,9 @@ private fun ApiConnectionCard(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 keyRows.forEachIndexed { index, row ->
                     key(row.id) {
+                        val rowLabel = row.name.text.trim().ifEmpty {
+                            stringResource(R.string.settings_api_key_n, index + 1)
+                        }
                         ApiKeyItemCard(
                             index = index,
                             totalRows = keyRows.size,
@@ -336,7 +432,13 @@ private fun ApiConnectionCard(
                             onNameChange = { viewModel.updateKeyName(row.id, it) },
                             onKeyChange = { viewModel.updateKeyValue(row.id, it) },
                             onTestSingle = { viewModel.testSingleKey(row.id) },
-                            onRemoveOrClear = { viewModel.removeOrClearApiKeyField(row.id) },
+                            onRequestDelete = {
+                                pendingDelete = PendingDeleteTarget(
+                                    rowId = row.id,
+                                    label = rowLabel,
+                                    isClearOnly = keyRows.size <= 1,
+                                )
+                            },
                         )
                     }
                 }
@@ -421,6 +523,391 @@ private fun ApiConnectionCard(
             }
         }
     }
+
+    // ---- Delete / Clear Secondary Confirmation Dialog ----
+    pendingDelete?.let { target ->
+        val scheme = MiuixTheme.colorScheme
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = scheme.surfaceContainer,
+            title = {
+                androidx.compose.material3.Text(
+                    text = stringResource(
+                        if (target.isClearOnly) {
+                            R.string.settings_clear_confirm_title
+                        } else {
+                            R.string.settings_delete_confirm_title
+                        },
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = scheme.onSurface,
+                )
+            },
+            text = {
+                androidx.compose.material3.Text(
+                    text = stringResource(
+                        if (target.isClearOnly) {
+                            R.string.settings_clear_confirm_body
+                        } else {
+                            R.string.settings_delete_confirm_body
+                        },
+                        target.label,
+                    ),
+                    color = scheme.onSurfaceVariantSummary,
+                )
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingDelete = null }) {
+                    androidx.compose.material3.Text(
+                        text = stringResource(R.string.settings_confirm_cancel),
+                        color = scheme.onSurfaceVariantSummary,
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val id = target.rowId
+                        pendingDelete = null
+                        viewModel.removeOrClearApiKeyField(id)
+                    },
+                ) {
+                    androidx.compose.material3.Text(
+                        text = stringResource(
+                            if (target.isClearOnly) {
+                                R.string.settings_clear_key
+                            } else {
+                                R.string.settings_confirm_delete
+                            },
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = Booth.Danger,
+                    )
+                }
+            },
+        )
+    }
+
+    // ---- Batch Import Dialog ----
+    if (showImportDialog) {
+        BatchImportDialog(
+            fieldColors = fieldColors,
+            existingCount = viewModel.currentCleanedEntries().size,
+            onDismiss = { showImportDialog = false },
+            onAppend = { raw ->
+                if (viewModel.importBatchKeys(raw, replaceAll = false)) {
+                    showImportDialog = false
+                }
+            },
+            onRequestReplace = { raw ->
+                if (viewModel.currentCleanedEntries().isEmpty()) {
+                    if (viewModel.importBatchKeys(raw, replaceAll = true)) {
+                        showImportDialog = false
+                    }
+                } else {
+                    pendingReplaceRaw = raw
+                }
+            },
+        )
+    }
+
+    // ---- Secondary Confirmation for Replace-All Import ----
+    pendingReplaceRaw?.let { rawToReplace ->
+        val incomingCount = remember(rawToReplace) { ApiKeyStore.parseBatchInput(rawToReplace).size }
+        val existingCount = viewModel.currentCleanedEntries().size
+        val scheme = MiuixTheme.colorScheme
+        AlertDialog(
+            onDismissRequest = { pendingReplaceRaw = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = scheme.surfaceContainer,
+            title = {
+                androidx.compose.material3.Text(
+                    text = stringResource(R.string.settings_batch_replace_confirm_title),
+                    fontWeight = FontWeight.Bold,
+                    color = scheme.onSurface,
+                )
+            },
+            text = {
+                androidx.compose.material3.Text(
+                    text = stringResource(
+                        R.string.settings_batch_replace_confirm_body,
+                        existingCount,
+                        incomingCount,
+                    ),
+                    color = scheme.onSurfaceVariantSummary,
+                )
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingReplaceRaw = null }) {
+                    androidx.compose.material3.Text(
+                        text = stringResource(R.string.settings_confirm_cancel),
+                        color = scheme.onSurfaceVariantSummary,
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val payload = rawToReplace
+                        pendingReplaceRaw = null
+                        if (viewModel.importBatchKeys(payload, replaceAll = true)) {
+                            showImportDialog = false
+                        }
+                    },
+                ) {
+                    androidx.compose.material3.Text(
+                        text = stringResource(R.string.settings_batch_confirm_replace),
+                        fontWeight = FontWeight.SemiBold,
+                        color = Booth.Danger,
+                    )
+                }
+            },
+        )
+    }
+
+    // ---- Batch Export Dialog ----
+    if (showExportDialog) {
+        BatchExportDialog(
+            viewModel = viewModel,
+            fieldColors = fieldColors,
+            onDismiss = { showExportDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun ActionPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val scheme = MiuixTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Booth.Accent.copy(alpha = if (enabled) 0.12f else 0.05f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (enabled) Booth.Accent else scheme.disabledOnSurface,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (enabled) Booth.Accent else scheme.disabledOnSurface,
+        )
+    }
+}
+
+@Composable
+private fun BatchImportDialog(
+    fieldColors: TextFieldColors,
+    existingCount: Int,
+    onDismiss: () -> Unit,
+    onAppend: (String) -> Unit,
+    onRequestReplace: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scheme = MiuixTheme.colorScheme
+    var rawText by remember { mutableStateOf(TextFieldValue("")) }
+    val parsedCount = remember(rawText.text) { ApiKeyStore.parseBatchInput(rawText.text).size }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        containerColor = scheme.surfaceContainer,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.material3.Text(
+                    text = stringResource(R.string.settings_batch_import_title),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = scheme.onSurface,
+                )
+                ActionPill(
+                    icon = Icons.Outlined.ContentPaste,
+                    label = stringResource(R.string.settings_batch_paste),
+                    enabled = true,
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clipText = cm?.primaryClip
+                            ?.takeIf { it.itemCount > 0 }
+                            ?.getItemAt(0)
+                            ?.coerceToText(context)
+                            ?.toString()
+                            .orEmpty()
+                        if (clipText.isNotEmpty()) {
+                            rawText = TextFieldValue(clipText, TextRange(clipText.length))
+                        }
+                    },
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.material3.Text(
+                    text = stringResource(R.string.settings_batch_import_hint),
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceVariantSummary,
+                )
+                OutlinedTextField(
+                    value = rawText,
+                    onValueChange = { rawText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
+                        androidx.compose.material3.Text(
+                            stringResource(R.string.settings_batch_import_placeholder),
+                        )
+                    },
+                    minLines = 5,
+                    maxLines = 8,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                )
+                androidx.compose.material3.Text(
+                    text = stringResource(R.string.settings_batch_import_parsed_count, parsedCount),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (parsedCount > 0) Booth.Success else scheme.onSurfaceVariantSummary,
+                )
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                androidx.compose.material3.TextButton(onClick = onDismiss) {
+                    androidx.compose.material3.Text(
+                        text = stringResource(R.string.settings_confirm_cancel),
+                        color = scheme.onSurfaceVariantSummary,
+                    )
+                }
+                if (existingCount > 0) {
+                    androidx.compose.material3.TextButton(
+                        enabled = parsedCount > 0,
+                        onClick = { onRequestReplace(rawText.text) },
+                    ) {
+                        androidx.compose.material3.Text(
+                            text = stringResource(R.string.settings_batch_import_replace),
+                            color = if (parsedCount > 0) Booth.Danger else scheme.disabledOnSurface,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                enabled = parsedCount > 0,
+                onClick = { onAppend(rawText.text) },
+            ) {
+                androidx.compose.material3.Text(
+                    text = stringResource(R.string.settings_batch_import_append),
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (parsedCount > 0) Booth.Accent else scheme.disabledOnSurface,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun BatchExportDialog(
+    viewModel: SettingsViewModel,
+    fieldColors: TextFieldColors,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scheme = MiuixTheme.colorScheme
+    var asJson by remember { mutableStateOf(false) }
+    val exported = remember(asJson) { viewModel.exportBatchText(asJson) }
+    val count = remember { viewModel.currentCleanedEntries().size }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        containerColor = scheme.surfaceContainer,
+        title = {
+            androidx.compose.material3.Text(
+                text = stringResource(R.string.settings_batch_export_title),
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = scheme.onSurface,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ModelPresetChip(
+                        label = stringResource(R.string.settings_batch_export_format_text),
+                        selected = !asJson,
+                        onClick = { asJson = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ModelPresetChip(
+                        label = stringResource(R.string.settings_batch_export_format_json),
+                        selected = asJson,
+                        onClick = { asJson = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                OutlinedTextField(
+                    value = exported,
+                    onValueChange = {},
+                    readOnly = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 4,
+                    maxLines = 8,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                )
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                androidx.compose.material3.Text(
+                    text = stringResource(R.string.settings_dialog_close),
+                    color = scheme.onSurfaceVariantSummary,
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("LiveTranslate API Keys", exported))
+                    viewModel.notifyMessage(context.getString(R.string.settings_batch_copied, count))
+                    onDismiss()
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = null,
+                    tint = Booth.Accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                androidx.compose.material3.Text(
+                    text = stringResource(R.string.settings_batch_copy),
+                    fontWeight = FontWeight.SemiBold,
+                    color = Booth.Accent,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -451,12 +938,12 @@ private fun ModelPresetChip(
             .background(bg)
             .border(1.dp, borderColor, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = textColor,
             maxLines = 1,
@@ -476,7 +963,7 @@ private fun ApiKeyItemCard(
     onNameChange: (TextFieldValue) -> Unit,
     onKeyChange: (TextFieldValue) -> Unit,
     onTestSingle: () -> Unit,
-    onRemoveOrClear: () -> Unit,
+    onRequestDelete: () -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
     val isRowTesting = row.status is KeyRowTestStatus.Testing
@@ -496,7 +983,6 @@ private fun ApiKeyItemCard(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Header row: #N badge + single-key Test button + Remove/Clear button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -505,6 +991,7 @@ private fun ApiKeyItemCard(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
             ) {
                 Box(
                     modifier = Modifier
@@ -572,7 +1059,7 @@ private fun ApiKeyItemCard(
                 }
 
                 IconButton(
-                    onClick = onRemoveOrClear,
+                    onClick = onRequestDelete,
                     enabled = !globalTesting,
                     modifier = Modifier.size(32.dp),
                 ) {
@@ -588,7 +1075,6 @@ private fun ApiKeyItemCard(
             }
         }
 
-        // Name field + Key field
         OutlinedTextField(
             value = row.name,
             onValueChange = onNameChange,

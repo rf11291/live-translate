@@ -218,10 +218,24 @@ class SubtitleSessionService : Service() {
 
             val overlayController = SubtitleOverlayController(
                 this@SubtitleSessionService,
-                onGeometryChanged = { x, y, w, h ->
+                onGeometryChanged = { isLandscape, x, y, w, h ->
                     ioScope.launch {
                         app.settingsRepository.update {
-                            it.copy(overlayX = x, overlayY = y, overlayWidthDp = w, overlayHeightDp = h)
+                            if (isLandscape) {
+                                it.copy(
+                                    overlayLandscapeX = x,
+                                    overlayLandscapeY = y,
+                                    overlayLandscapeWidthDp = w,
+                                    overlayLandscapeHeightDp = h,
+                                )
+                            } else {
+                                it.copy(
+                                    overlayX = x,
+                                    overlayY = y,
+                                    overlayWidthDp = w,
+                                    overlayHeightDp = h,
+                                )
+                            }
                         }
                     }
                 },
@@ -310,8 +324,14 @@ class SubtitleSessionService : Service() {
                 app.settingsRepository.settings.collectLatest { s ->
                     val prev = currentSettings
                     currentSettings = s
+                    val geometryReset =
+                        (s.overlayX < 0 && prev.overlayX >= 0) ||
+                            (s.overlayY < 0 && prev.overlayY >= 0) ||
+                            (s.overlayLandscapeX < 0 && prev.overlayLandscapeX >= 0) ||
+                            (s.overlayLandscapeY < 0 && prev.overlayLandscapeY >= 0)
                     val appearanceOrAudioChanged =
-                        prev.fontSizeSp != s.fontSizeSp ||
+                        geometryReset ||
+                            prev.fontSizeSp != s.fontSizeSp ||
                             prev.backgroundAlpha != s.backgroundAlpha ||
                             prev.bilingual != s.bilingual ||
                             prev.playTranslatedAudio != s.playTranslatedAudio ||

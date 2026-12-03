@@ -9,6 +9,12 @@ export class UserSettingsDefaults {
     UserSettingsDefaults.MODEL_ID,
     UserSettingsDefaults.LEGACY_MODEL_ID
   ];
+  static readonly TEST_MODEL_ID: string = 'gemini-3.5-flash-lite';
+  static readonly PRESET_TEST_MODELS: Array<string> = [
+    UserSettingsDefaults.TEST_MODEL_ID,
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash'
+  ];
   static readonly TARGET_LANGUAGE: string = 'zh-Hans';
   static readonly FONT_SIZE_FP: number = 18;
   static readonly BACKGROUND_ALPHA: number = 0.65;
@@ -20,12 +26,17 @@ export class UserSettingsDefaults {
   static readonly OVERLAY_Y: number = -1;
   static readonly OVERLAY_WIDTH_VP: number = 340;
   static readonly OVERLAY_HEIGHT_VP: number = 126;
+  static readonly OVERLAY_LANDSCAPE_X: number = -1;
+  static readonly OVERLAY_LANDSCAPE_Y: number = -1;
+  static readonly OVERLAY_LANDSCAPE_WIDTH_VP: number = 500;
+  static readonly OVERLAY_LANDSCAPE_HEIGHT_VP: number = 106;
   static readonly AUDIO_SOURCE: AudioSourceMode = AudioSourceMode.MEDIA;
 }
 
 export class UserSettings {
   endpoint: string = UserSettingsDefaults.ENDPOINT;
   modelId: string = UserSettingsDefaults.MODEL_ID;
+  testModelId: string = UserSettingsDefaults.TEST_MODEL_ID;
   targetLanguageCode: string = UserSettingsDefaults.TARGET_LANGUAGE;
   fontSizeFp: number = UserSettingsDefaults.FONT_SIZE_FP;
   backgroundAlpha: number = UserSettingsDefaults.BACKGROUND_ALPHA;
@@ -37,12 +48,17 @@ export class UserSettings {
   overlayY: number = UserSettingsDefaults.OVERLAY_Y;
   overlayWidthVp: number = UserSettingsDefaults.OVERLAY_WIDTH_VP;
   overlayHeightVp: number = UserSettingsDefaults.OVERLAY_HEIGHT_VP;
+  overlayLandscapeX: number = UserSettingsDefaults.OVERLAY_LANDSCAPE_X;
+  overlayLandscapeY: number = UserSettingsDefaults.OVERLAY_LANDSCAPE_Y;
+  overlayLandscapeWidthVp: number = UserSettingsDefaults.OVERLAY_LANDSCAPE_WIDTH_VP;
+  overlayLandscapeHeightVp: number = UserSettingsDefaults.OVERLAY_LANDSCAPE_HEIGHT_VP;
   audioSourceMode: AudioSourceMode = UserSettingsDefaults.AUDIO_SOURCE;
 
   clone(): UserSettings {
     const copy = new UserSettings();
     copy.endpoint = this.endpoint;
     copy.modelId = this.modelId;
+    copy.testModelId = this.testModelId;
     copy.targetLanguageCode = this.targetLanguageCode;
     copy.fontSizeFp = this.fontSizeFp;
     copy.backgroundAlpha = this.backgroundAlpha;
@@ -54,6 +70,10 @@ export class UserSettings {
     copy.overlayY = this.overlayY;
     copy.overlayWidthVp = this.overlayWidthVp;
     copy.overlayHeightVp = this.overlayHeightVp;
+    copy.overlayLandscapeX = this.overlayLandscapeX;
+    copy.overlayLandscapeY = this.overlayLandscapeY;
+    copy.overlayLandscapeWidthVp = this.overlayLandscapeWidthVp;
+    copy.overlayLandscapeHeightVp = this.overlayLandscapeHeightVp;
     copy.audioSourceMode = this.audioSourceMode;
     return copy;
   }

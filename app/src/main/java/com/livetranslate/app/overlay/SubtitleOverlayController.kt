@@ -15,6 +15,7 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
@@ -22,6 +23,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -56,10 +58,11 @@ import kotlin.math.roundToInt
  */
 class SubtitleOverlayController(
     private val context: Context,
-    private val onGeometryChanged: (x: Int, y: Int, widthDp: Int, heightDp: Int) -> Unit,
+    private val onGeometryChanged: (isLandscape: Boolean, x: Int, y: Int, widthDp: Int, heightDp: Int) -> Unit,
     private val onCloseRequested: () -> Unit = {},
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
     private var rootView: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
 
@@ -77,12 +80,15 @@ class SubtitleOverlayController(
 
     /**
      * When locked, the main overlay window becomes click-through and a tiny
-     * touchable window sits directly over the lock icon's slot so tapping the
-     * closed padlock unlocks the overlay again.
+     * touchable window sits directly over the lock icon's slot. After stillness,
+     * [unlockBadgeView] fades to 100% transparent (anti-burn-in); touching the
+     * slot wakes the lock button, and tapping while visible unlocks the overlay.
      */
     private var isLocked = false
     private var lockedWindowAlpha = 1f
     private var unlockWindowView: FrameLayout? = null
+    private var unlockBadgeView: FrameLayout? = null
+    private var unlockBadgeHidden = false
     private var unlockWindowParams: WindowManager.LayoutParams? = null
     private var lockPadHPx = 0
     private var lockPadVPx = 0
@@ -91,8 +97,10 @@ class SubtitleOverlayController(
     private var headerButtonGapPx = 0
     private var unlockWindowWidthPx = 0
     private var unlockWindowHeightPx = 0
+    private var unlockBadgeWidthPx = 0
+    private var unlockBadgeHeightPx = 0
 
-    /** Top control strip + backdrop: reveal on interaction, auto-fade to transparent when idle. */
+    /** Top control strip + backdrop: reveal on interaction, auto-fade to 100% transparent when idle. */
     private val controlsHandler = Handler(Looper.getMainLooper())
     private var controlsShown = false
     private var grabberRowHeightPx = 0
@@ -102,8 +110,8 @@ class SubtitleOverlayController(
 
     /**
      * Set when a touch began on an interactive child (grabber / resize handle /
-     * lock / close). A quick press-release there must not toggle the strip away
-     * — the user was probably starting a drag or pressing a button.
+     * lock / close) or woke the hidden overlay on ACTION_DOWN. A quick press-release
+     * there must not toggle the strip away.
      */
     private var suppressNextToggle = false
 
@@ -118,13 +126,32 @@ class SubtitleOverlayController(
 
     private var lastScreenW = 0
     private var lastScreenH = 0
+    private var lastIsLandscape: Boolean? = null
+
+    private val recheckMetricsRunnable = Runnable {
+        handleScreenOrOrientationChange(reason = "display-settle")
+    }
 
     private val configCallbacks = object : ComponentCallbacks {
         override fun onConfigurationChanged(newConfig: Configuration) {
-            clampAndApply(persist = true, reason = "config")
+            handleScreenOrOrientationChange(reason = "config")
+            controlsHandler.removeCallbacks(recheckMetricsRunnable)
+            controlsHandler.postDelayed(recheckMetricsRunnable, ORIENTATION_SETTLE_DELAY_MS)
         }
 
         override fun onLowMemory() = Unit
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                handleScreenOrOrientationChange(reason = "display")
+                controlsHandler.removeCallbacks(recheckMetricsRunnable)
+                controlsHandler.postDelayed(recheckMetricsRunnable, ORIENTATION_SETTLE_DELAY_MS)
+            }
+        }
     }
 
     private var callbacksRegistered = false
@@ -132,71 +159,94 @@ class SubtitleOverlayController(
     fun show(initial: UserSettings) {
         if (rootView != null) {
             updateSettings(initial)
-            clampAndApply(persist = true, reason = "show-update")
+            clampAndApply(persist = false, reason = "show-update")
             return
         }
         settings = initial
 
         val (screenW, screenH, density) = screenMetrics()
+        val nowLandscape = isLandscapeMetrics(screenW, screenH)
         lastScreenW = screenW
         lastScreenH = screenH
+        lastIsLandscape = nowLandscape
 
-        val widthPx = clampWidth((initial.overlayWidthDp * density).roundToInt(), screenW)
-        val heightPx = clampHeight((initial.overlayHeightDp * density).roundToInt(), screenH)
-        val x = if (initial.overlayX < 0) {
-            ((screenW - widthPx) / 2).coerceAtLeast(0)
-        } else {
-            safeCoerce(initial.overlayX, 0, max(0, screenW - widthPx))
-        }
-        val y = if (initial.overlayY < 0) {
-            (screenH * 0.72f).roundToInt().let { safeCoerce(it, 0, max(0, screenH - heightPx)) }
-        } else {
-            safeCoerce(initial.overlayY, 0, max(0, screenH - heightPx))
-        }
+        val resolved = resolveOrientationGeometry(
+            settings = initial,
+            isLandscape = nowLandscape,
+            screenW = screenW,
+            screenH = screenH,
+            density = density,
+        )
 
         val params = WindowManager.LayoutParams(
-            widthPx,
-            heightPx,
+            resolved.widthPx,
+            resolved.heightPx,
             overlayWindowType(),
             BASE_WINDOW_FLAGS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            this.x = x
-            this.y = y
+            this.x = resolved.x
+            this.y = resolved.y
             applyMaxRefreshRate(this)
         }
         layoutParams = params
 
         backdropFactor = 1f
+        controlsShown = true
         val view = buildOverlayView(density)
         rootView = view
         windowManager.addView(view, params)
         registerCallbacks()
         applySettingsToViews()
         applyTranscriptsToViews()
-        persistGeometry()
-        // Control strip + backdrop greet the user, then fade transparent when idle.
-        revealControlsTemporarily()
+        // Control strip + backdrop greet the user, then fade 100% transparent when idle.
+        scheduleControlsHide()
     }
 
     fun updateSettings(value: UserSettings) {
         val bilingualChanged = value.bilingual != settings.bilingual
         val fontChanged = value.fontSizeSp != settings.fontSizeSp
         val alphaChanged = value.backgroundAlpha != settings.backgroundAlpha
+        val (screenW, screenH, density) = screenMetrics()
+        val nowLandscape = isLandscapeMetrics(screenW, screenH)
+        val geometryReset = if (nowLandscape) {
+            (value.overlayLandscapeX < 0 && settings.overlayLandscapeX >= 0) ||
+                (value.overlayLandscapeY < 0 && settings.overlayLandscapeY >= 0)
+        } else {
+            (value.overlayX < 0 && settings.overlayX >= 0) ||
+                (value.overlayY < 0 && settings.overlayY >= 0)
+        }
         settings = value
-        if (alphaChanged || bilingualChanged || fontChanged) {
+        if (geometryReset) {
+            layoutParams?.let { params ->
+                val resolved = resolveOrientationGeometry(
+                    settings = value,
+                    isLandscape = nowLandscape,
+                    screenW = screenW,
+                    screenH = screenH,
+                    density = density,
+                )
+                params.width = resolved.widthPx
+                params.height = resolved.heightPx
+                params.x = resolved.x
+                params.y = resolved.y
+                rootView?.let { v ->
+                    runCatching { windowManager.updateViewLayout(v, params) }
+                }
+            }
+        }
+        if (alphaChanged || bilingualChanged || fontChanged || geometryReset) {
             if (isLocked) {
                 animateBackdropTo(1f)
-                controlsHandler.removeCallbacks(dimUnlockRunnable)
-                controlsHandler.postDelayed(dimUnlockRunnable, LOCK_IDLE_DIM_DELAY_MS)
+                revealLockedBadgeTemporarily()
             } else if (rootView != null) {
                 revealControlsTemporarily()
             }
         }
         applySettingsToViews()
         applyLayoutMode()
-        if (bilingualChanged || fontChanged) {
+        if (bilingualChanged || fontChanged || geometryReset) {
             // Layout geometry of lines changes — re-baseline counters
             lastInputLineCount = 0
             lastOutputLineCount = 0
@@ -230,6 +280,7 @@ class SubtitleOverlayController(
         controlsHandler.removeCallbacksAndMessages(null)
         controlsShown = false
         isLocked = false
+        unlockBadgeHidden = false
         lockedWindowAlpha = 1f
         rowAnimator?.removeAllListeners()
         rowAnimator?.cancel()
@@ -261,6 +312,7 @@ class SubtitleOverlayController(
         outputText = ""
         lastInputLineCount = 0
         lastOutputLineCount = 0
+        lastIsLandscape = null
     }
 
     /**
@@ -269,8 +321,9 @@ class SubtitleOverlayController(
      * When locked, the main subtitle window gets FLAG_NOT_TOUCHABLE (and
      * Android 12+-safe window alpha <= maximumObscuringOpacityForTouch) so
      * taps pass straight through to the app underneath. A separate small
-     * touchable window sits directly over the lock icon's slot with a closed
-     * padlock so one tap unlocks again.
+     * touchable window sits directly over the lock icon's slot: after stillness
+     * it fades to 100% transparent (preventing OLED burn-in and distraction);
+     * touching that area reveals the padlock, and tapping while visible unlocks.
      */
     private fun setLocked(locked: Boolean) {
         if (isLocked == locked) return
@@ -287,10 +340,12 @@ class SubtitleOverlayController(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                 )
             }
-            val unlockView = FrameLayout(context).apply {
-                contentDescription = context.getString(R.string.overlay_unlock)
-                isClickable = true
-                isFocusable = false
+            val badge = FrameLayout(context).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    unlockBadgeWidthPx.coerceAtLeast(1),
+                    unlockBadgeHeightPx.coerceAtLeast(1),
+                    Gravity.CENTER,
+                )
                 background = GradientDrawable().apply {
                     cornerRadius = 8 * density
                     setColor(
@@ -303,7 +358,14 @@ class SubtitleOverlayController(
                     )
                 }
                 addView(icon)
-                setOnClickListener { setLocked(false) }
+            }
+            val unlockView = FrameLayout(context).apply {
+                contentDescription = context.getString(R.string.overlay_unlock)
+                isClickable = true
+                isFocusable = false
+                background = null
+                addView(badge)
+                setOnClickListener { onUnlockWindowTapped() }
             }
             @SuppressLint("RtlHardcoded")
             val unlockParams = WindowManager.LayoutParams(
@@ -328,12 +390,14 @@ class SubtitleOverlayController(
             if (!added) return
 
             isLocked = true
+            unlockBadgeHidden = false
             unlockWindowView = unlockView
+            unlockBadgeView = badge
             unlockWindowParams = unlockParams
             lockedWindowAlpha = maxTouchPassthroughAlpha()
 
             controlsHandler.removeCallbacks(hideControlsRunnable)
-            controlsHandler.removeCallbacks(dimUnlockRunnable)
+            controlsHandler.removeCallbacks(hideUnlockRunnable)
             controlsShown = false
             grabberRow?.let { row ->
                 cancelRowAnimations(row)
@@ -360,13 +424,15 @@ class SubtitleOverlayController(
                 return
             }
             applySettingsToViews()
-            controlsHandler.postDelayed(dimUnlockRunnable, LOCK_IDLE_DIM_DELAY_MS)
+            applyTranscriptsToViews()
+            controlsHandler.postDelayed(hideUnlockRunnable, LOCK_IDLE_HIDE_DELAY_MS)
             // Re-sync after the snapped grabberRow lays out (e.g. if tapped mid-animation).
             root.post { if (isLocked) syncUnlockWindowLayout(useMeasuredAnchor = true) }
         } else {
             isLocked = false
+            unlockBadgeHidden = false
             lockedWindowAlpha = 1f
-            controlsHandler.removeCallbacks(dimUnlockRunnable)
+            controlsHandler.removeCallbacks(hideUnlockRunnable)
             removeUnlockWindow()
 
             params.flags = effectiveWindowFlags(params.flags, locked = false)
@@ -396,17 +462,55 @@ class SubtitleOverlayController(
                 }
             }
             controlsShown = true
+            applyTranscriptsToViews()
             scheduleControlsHide()
         }
     }
 
-    private val dimUnlockRunnable = Runnable {
+    private fun onUnlockWindowTapped() {
+        if (!isLocked) return
+        if (unlockBadgeHidden) {
+            revealLockedBadgeTemporarily()
+        } else {
+            setLocked(false)
+        }
+    }
+
+    private fun revealLockedBadgeTemporarily() {
+        if (!isLocked) return
+        unlockBadgeHidden = false
+        controlsHandler.removeCallbacks(hideUnlockRunnable)
+        updateUnlockBackdrop()
+        unlockBadgeView?.let { badge ->
+            badge.animate().cancel()
+            badge.visibility = View.VISIBLE
+            badge.animate().alpha(1f).setDuration(160).start()
+        }
+        controlsHandler.postDelayed(hideUnlockRunnable, LOCK_IDLE_HIDE_DELAY_MS)
+    }
+
+    private val hideUnlockRunnable = Runnable {
         if (!isLocked) return@Runnable
-        unlockWindowView?.animate()?.alpha(LOCK_IDLE_ALPHA)?.setDuration(240)?.start()
+        unlockBadgeHidden = true
+        unlockBadgeView?.let { badge ->
+            badge.animate().cancel()
+            badge.animate()
+                .alpha(0f)
+                .setDuration(240)
+                .withEndAction {
+                    if (isLocked && unlockBadgeHidden) {
+                        badge.visibility = View.INVISIBLE
+                    }
+                }
+                .start()
+        }
         animateBackdropTo(0f)
+        applyTranscriptsToViews()
     }
 
     private fun removeUnlockWindow() {
+        unlockBadgeView?.animate()?.cancel()
+        unlockBadgeView = null
         val view = unlockWindowView ?: return
         view.animate().cancel()
         runCatching { windowManager.removeView(view) }
@@ -416,9 +520,13 @@ class SubtitleOverlayController(
     }
 
     private fun updateUnlockBackdrop() {
-        val bg = unlockWindowView?.background as? GradientDrawable ?: return
-        val visibleBgAlpha = settings.backgroundAlpha * backdropFactor.coerceIn(0f, 1f)
-        val alpha = (unlockBadgeBackdropAlpha(visibleBgAlpha) * 255).roundToInt()
+        val bg = unlockBadgeView?.background as? GradientDrawable ?: return
+        val alpha = if (unlockBadgeHidden) {
+            0
+        } else {
+            val visibleBgAlpha = settings.backgroundAlpha * backdropFactor.coerceIn(0f, 1f)
+            (unlockBadgeBackdropAlpha(visibleBgAlpha) * 255).roundToInt().coerceIn(0, 255)
+        }
         bg.setColor(Color.argb(alpha, 0, 0, 0))
     }
 
@@ -520,7 +628,7 @@ class SubtitleOverlayController(
 
     /**
      * Reveal the control strip — it slides down out of the window's top edge and
-     * its space is added back to the caption area — then auto-hide after 5s idle.
+     * its space is added back to the caption area — then auto-hide after idle.
      */
     private fun revealControlsTemporarily() {
         if (rootView == null || isLocked) return
@@ -534,6 +642,7 @@ class SubtitleOverlayController(
         }
         if (!controlsShown) {
             controlsShown = true
+            applyTranscriptsToViews()
             val row = grabberRow ?: return
             cancelRowAnimations(row)
             row.isEnabled = true
@@ -570,6 +679,7 @@ class SubtitleOverlayController(
         }
         if (!controlsShown) {
             controlsShown = true
+            applyTranscriptsToViews()
             val row = grabberRow ?: return
             cancelRowAnimations(row)
             row.isEnabled = true
@@ -600,11 +710,20 @@ class SubtitleOverlayController(
         if (isLocked) return
         val row = grabberRow ?: return
         controlsShown = false
+        applyTranscriptsToViews()
         cancelRowAnimations(row)
         animateBackdropTo(0f)
         resizeHandle?.let { handle ->
             handle.animate().cancel()
-            handle.animate().alpha(0f).setDuration(220).start()
+            handle.animate()
+                .alpha(0f)
+                .setDuration(220)
+                .withEndAction {
+                    if (!controlsShown && !isLocked) {
+                        handle.visibility = View.GONE
+                    }
+                }
+                .start()
         }
         val lp = row.layoutParams as? LinearLayout.LayoutParams ?: return
         val startH = row.height.coerceIn(0, grabberRowHeightPx)
@@ -670,27 +789,101 @@ class SubtitleOverlayController(
         )
         val alphaByte = (bgAlpha * 255).roundToInt().coerceIn(0, 255)
         (rootView?.background as? GradientDrawable)?.setColor(Color.argb(alphaByte, 0, 0, 0))
-        val dividerAlpha = (24 + 46 * backdropFactor.coerceIn(0f, 1f)).roundToInt().coerceIn(0, 255)
+        val dividerAlpha = idleDividerAlpha(backdropFactor)
         dividerView?.setBackgroundColor(Color.argb(dividerAlpha, 255, 255, 255))
         updateUnlockBackdrop()
+    }
+
+    private fun handleScreenOrOrientationChange(reason: String) {
+        val params = layoutParams ?: return
+        val view = rootView ?: return
+        val (screenW, screenH, density) = screenMetrics()
+        if (screenW <= 0 || screenH <= 0) return
+
+        val nowLandscape = isLandscapeMetrics(screenW, screenH)
+        val orientationFlipped = lastIsLandscape != null && nowLandscape != lastIsLandscape
+        val screenChanged = screenW != lastScreenW || screenH != lastScreenH
+        if (!orientationFlipped && !screenChanged) return
+
+        val prevScreenW = lastScreenW
+        val prevScreenH = lastScreenH
+        val prevX = params.x
+        val prevY = params.y
+        val prevW = params.width
+        val prevH = params.height
+
+        lastScreenW = screenW
+        lastScreenH = screenH
+        lastIsLandscape = nowLandscape
+
+        if (orientationFlipped) {
+            val resolved = resolveOrientationGeometry(
+                settings = settings,
+                isLandscape = nowLandscape,
+                screenW = screenW,
+                screenH = screenH,
+                density = density,
+                prevScreenW = prevScreenW,
+                prevScreenH = prevScreenH,
+                prevX = prevX,
+                prevY = prevY,
+                prevW = prevW,
+                prevH = prevH,
+            )
+            params.width = resolved.widthPx
+            params.height = resolved.heightPx
+            params.x = resolved.x
+            params.y = resolved.y
+        } else {
+            params.width = clampWidth(params.width, screenW, density)
+            params.height = clampHeight(params.height, screenH, density)
+            params.x = safeCoerce(params.x, 0, max(0, screenW - params.width))
+            params.y = safeCoerce(params.y, 0, max(0, screenH - params.height))
+        }
+
+        applyMaxRefreshRate(params)
+        Log.i(
+            TAG,
+            "adapt($reason, landscape=$nowLandscape): ${prevW}x${prevH}@${prevX},${prevY} -> " +
+                "${params.width}x${params.height}@${params.x},${params.y} screen=${screenW}x${screenH}",
+        )
+        runCatching { windowManager.updateViewLayout(view, params) }
+            .onFailure { Log.e(TAG, "updateViewLayout on orientation failed", it) }
+
+        // Line wrapping changes with width; re-baseline and re-anchor scroll.
+        lastInputLineCount = 0
+        lastOutputLineCount = 0
+        inputView?.let { scheduleLineScroll(it, inputScroll, isInput = true) }
+        outputView?.let { scheduleLineScroll(it, outputScroll, isInput = false) }
+
+        if (isLocked) {
+            syncUnlockWindowLayout(useMeasuredAnchor = false)
+            view.post { if (isLocked) syncUnlockWindowLayout(useMeasuredAnchor = true) }
+        }
     }
 
     private fun clampAndApply(persist: Boolean, reason: String) {
         val params = layoutParams ?: return
         val view = rootView ?: return
-        val (screenW, screenH, _) = screenMetrics()
+        val (screenW, screenH, density) = screenMetrics()
+        val nowLandscape = isLandscapeMetrics(screenW, screenH)
+        if (lastIsLandscape != null && nowLandscape != lastIsLandscape) {
+            handleScreenOrOrientationChange(reason = reason)
+            return
+        }
 
         val screenChanged = screenW != lastScreenW || screenH != lastScreenH
         lastScreenW = screenW
         lastScreenH = screenH
+        lastIsLandscape = nowLandscape
 
         val oldW = params.width
         val oldH = params.height
         val oldX = params.x
         val oldY = params.y
 
-        params.width = clampWidth(params.width, screenW)
-        params.height = clampHeight(params.height, screenH)
+        params.width = clampWidth(params.width, screenW, density)
+        params.height = clampHeight(params.height, screenH, density)
         params.x = safeCoerce(params.x, 0, max(0, screenW - params.width))
         params.y = safeCoerce(params.y, 0, max(0, screenH - params.height))
 
@@ -706,12 +899,10 @@ class SubtitleOverlayController(
             runCatching { windowManager.updateViewLayout(view, params) }
                 .onFailure { Log.e(TAG, "updateViewLayout failed", it) }
             if (isLocked) {
-                // Move immediately from updated params, then re-snap to measured screen
-                // coordinates once WindowManager applies insets (e.g. after rotation).
                 syncUnlockWindowLayout(useMeasuredAnchor = false)
                 view.post { syncUnlockWindowLayout(useMeasuredAnchor = true) }
             }
-            if (persist || screenChanged) {
+            if (persist) {
                 persistGeometry()
             }
         }
@@ -755,17 +946,11 @@ class SubtitleOverlayController(
         }
     }
 
-    private fun clampWidth(width: Int, screenW: Int): Int {
-        val minW = min(MIN_WIDTH_PX, screenW)
-        val maxW = max(minW, screenW - EDGE_MARGIN_PX)
-        return safeCoerce(width, minW, maxW)
-    }
+    private fun clampWidth(width: Int, screenW: Int, density: Float = 1f): Int =
+        clampWidthPx(width, screenW, density)
 
-    private fun clampHeight(height: Int, screenH: Int): Int {
-        val minH = min(MIN_HEIGHT_PX, screenH)
-        val maxH = max(minH, min(screenH / 2, screenH - EDGE_MARGIN_PX))
-        return safeCoerce(height, minH, maxH)
-    }
+    private fun clampHeight(height: Int, screenH: Int, density: Float = 1f): Int =
+        clampHeightPx(height, screenH, density)
 
     private fun safeCoerce(value: Int, start: Int, end: Int): Int {
         if (end < start) return start
@@ -775,23 +960,40 @@ class SubtitleOverlayController(
     private fun registerCallbacks() {
         if (callbacksRegistered) return
         runCatching { context.applicationContext.registerComponentCallbacks(configCallbacks) }
+        runCatching { displayManager?.registerDisplayListener(displayListener, controlsHandler) }
         callbacksRegistered = true
     }
 
     private fun unregisterCallbacks() {
         if (!callbacksRegistered) return
         runCatching { context.applicationContext.unregisterComponentCallbacks(configCallbacks) }
+        runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         callbacksRegistered = false
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun buildOverlayView(density: Float): View {
-        // Root detects taps anywhere in the window (including areas the caption
-        // ScrollViews consume) so the control strip toggles with a tap, while
-        // scrolls/drags still pass through untouched.
+        // Root detects touches/taps anywhere in the window (even when controls are
+        // GONE and captions don't overflow) so touching the transparent region wakes
+        // it immediately while scrolls/drags still pass through untouched.
         val root = TapDetectLayout(
             context = context,
-            onTouchDown = { suppressNextToggle = false },
+            onTouchDown = {
+                if (!isLocked && !controlsShown) {
+                    suppressNextToggle = true
+                    revealControlsTemporarily()
+                } else {
+                    suppressNextToggle = false
+                    if (!isLocked && controlsShown) {
+                        controlsHandler.removeCallbacks(hideControlsRunnable)
+                    }
+                }
+            },
+            onTouchFinished = {
+                if (!isLocked && controlsShown) {
+                    scheduleControlsHide()
+                }
+            },
             onSingleTap = { onOverlayTapped() },
         )
 
@@ -842,8 +1044,12 @@ class SubtitleOverlayController(
         closeButtonWidthPx = closeWidth
         lockButtonWidthPx = lockWidth
         headerButtonGapPx = buttonGap
-        unlockWindowWidthPx = (32 * density).roundToInt()
-        unlockWindowHeightPx = (26 * density).roundToInt()
+        unlockBadgeWidthPx = (30 * density).roundToInt()
+        unlockBadgeHeightPx = (24 * density).roundToInt()
+        // Slightly larger invisible touch surface centered on the badge so touching
+        // the corner area easily reveals the hidden lock button.
+        unlockWindowWidthPx = (44 * density).roundToInt()
+        unlockWindowHeightPx = (36 * density).roundToInt()
         val grabberRow = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1032,6 +1238,7 @@ class SubtitleOverlayController(
     private class TapDetectLayout(
         context: Context,
         private val onTouchDown: () -> Unit,
+        private val onTouchFinished: () -> Unit,
         private val onSingleTap: () -> Unit,
     ) : FrameLayout(context) {
         private var downX = 0f
@@ -1047,15 +1254,24 @@ class SubtitleOverlayController(
                 onTouchDown()
             }
             val handled = super.dispatchTouchEvent(ev)
-            if (ev.actionMasked == MotionEvent.ACTION_UP && isAttachedToWindow) {
-                val dx = ev.x - downX
-                val dy = ev.y - downY
-                val quick = SystemClock.uptimeMillis() - downAt <= TAP_TIMEOUT_MS
-                if (quick && dx * dx + dy * dy <= slop * slop) {
-                    onSingleTap()
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_UP -> {
+                    if (isAttachedToWindow) {
+                        val dx = ev.x - downX
+                        val dy = ev.y - downY
+                        val quick = SystemClock.uptimeMillis() - downAt <= TAP_TIMEOUT_MS
+                        if (quick && dx * dx + dy * dy <= slop * slop) {
+                            onSingleTap()
+                        } else {
+                            onTouchFinished()
+                        }
+                    }
                 }
+                MotionEvent.ACTION_CANCEL -> onTouchFinished()
             }
-            return handled
+            // Always return true so ACTION_UP is delivered even when controls are
+            // GONE and caption ScrollViews do not consume ACTION_DOWN.
+            return handled || true
         }
 
         companion object {
@@ -1215,7 +1431,10 @@ class SubtitleOverlayController(
             }
         }
         if (outTv != null) {
-            val next = outputText.ifBlank { "…" }
+            val next = displayOutputText(
+                outputText = outputText,
+                showPlaceholder = controlsShown && !isLocked,
+            )
             if (outTv.text?.toString() != next) {
                 outTv.text = next
                 scheduleLineScroll(outTv, outputScroll, isInput = false)
@@ -1283,13 +1502,33 @@ class SubtitleOverlayController(
 
     private fun persistGeometry() {
         val params = layoutParams ?: return
-        val d = context.resources.displayMetrics.density.coerceAtLeast(0.5f)
+        val (screenW, screenH, rawDensity) = screenMetrics()
+        val d = rawDensity.coerceAtLeast(0.5f)
+        val nowLandscape = isLandscapeMetrics(screenW, screenH)
+        val widthDp = (params.width / d).roundToInt().coerceAtLeast(1)
+        val heightDp = (params.height / d).roundToInt().coerceAtLeast(1)
+        settings = if (nowLandscape) {
+            settings.copy(
+                overlayLandscapeX = params.x,
+                overlayLandscapeY = params.y,
+                overlayLandscapeWidthDp = widthDp,
+                overlayLandscapeHeightDp = heightDp,
+            )
+        } else {
+            settings.copy(
+                overlayX = params.x,
+                overlayY = params.y,
+                overlayWidthDp = widthDp,
+                overlayHeightDp = heightDp,
+            )
+        }
         runCatching {
             onGeometryChanged(
+                nowLandscape,
                 params.x,
                 params.y,
-                (params.width / d).roundToInt().coerceAtLeast(1),
-                (params.height / d).roundToInt().coerceAtLeast(1),
+                widthDp,
+                heightDp,
             )
         }.onFailure { Log.e(TAG, "persistGeometry failed", it) }
     }
@@ -1299,6 +1538,7 @@ class SubtitleOverlayController(
         private var lastY = 0f
         private var dragScreenW = 0
         private var dragScreenH = 0
+        private var dragDensity = 1f
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouch(v: View, event: MotionEvent): Boolean {
@@ -1310,9 +1550,10 @@ class SubtitleOverlayController(
                     MotionEvent.ACTION_DOWN -> {
                         holdControlsVisible()
                         suppressNextToggle = true
-                        val (sw, sh, _) = screenMetrics()
+                        val (sw, sh, d) = screenMetrics()
                         dragScreenW = sw
                         dragScreenH = sh
+                        dragDensity = d
                         clampAndApply(persist = false, reason = "move-down")
                         lastX = event.rawX
                         lastY = event.rawY
@@ -1325,8 +1566,8 @@ class SubtitleOverlayController(
                         lastY = event.rawY
                         val screenW = if (dragScreenW > 0) dragScreenW else screenMetrics().first
                         val screenH = if (dragScreenH > 0) dragScreenH else screenMetrics().second
-                        params.width = clampWidth(params.width, screenW)
-                        params.height = clampHeight(params.height, screenH)
+                        params.width = clampWidth(params.width, screenW, dragDensity)
+                        params.height = clampHeight(params.height, screenH, dragDensity)
                         params.x = safeCoerce(
                             params.x + dx.roundToInt(),
                             0,
@@ -1341,7 +1582,7 @@ class SubtitleOverlayController(
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        clampAndApply(persist = true, reason = "move-up")
+                        clampAndApply(persist = false, reason = "move-up")
                         // Persist once per gesture. Writing DataStore on MOVE
                         // retriggers settings collection and fights the drag.
                         persistGeometry()
@@ -1363,6 +1604,7 @@ class SubtitleOverlayController(
         private var lastY = 0f
         private var resizeScreenW = 0
         private var resizeScreenH = 0
+        private var resizeDensity = 1f
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouch(v: View, event: MotionEvent): Boolean {
@@ -1374,9 +1616,10 @@ class SubtitleOverlayController(
                     MotionEvent.ACTION_DOWN -> {
                         holdControlsVisible()
                         suppressNextToggle = true
-                        val (sw, sh, _) = screenMetrics()
+                        val (sw, sh, d) = screenMetrics()
                         resizeScreenW = sw
                         resizeScreenH = sh
+                        resizeDensity = d
                         clampAndApply(persist = false, reason = "resize-down")
                         lastX = event.rawX
                         lastY = event.rawY
@@ -1389,20 +1632,23 @@ class SubtitleOverlayController(
                         lastY = event.rawY
                         val screenW = if (resizeScreenW > 0) resizeScreenW else screenMetrics().first
                         val screenH = if (resizeScreenH > 0) resizeScreenH else screenMetrics().second
-                        val maxW = max(MIN_WIDTH_PX, screenW - params.x - EDGE_MARGIN_PX)
+                        val marginPx = max(EDGE_MARGIN_PX, (EDGE_MARGIN_DP * resizeDensity).roundToInt())
+                        val minW = min(max(MIN_WIDTH_PX, (MIN_WIDTH_DP * resizeDensity).roundToInt()), screenW)
+                        val minH = min(max(MIN_HEIGHT_PX, (MIN_HEIGHT_DP * resizeDensity).roundToInt()), screenH)
+                        val maxW = max(minW, screenW - params.x - marginPx)
                         val maxH = max(
-                            MIN_HEIGHT_PX,
-                            min(screenH / 2, screenH - params.y - EDGE_MARGIN_PX),
+                            minH,
+                            min((screenH * MAX_HEIGHT_RATIO).roundToInt(), screenH - params.y - marginPx),
                         )
-                        params.width = safeCoerce(params.width + dx.roundToInt(), MIN_WIDTH_PX, maxW)
-                        params.height = safeCoerce(params.height + dy.roundToInt(), MIN_HEIGHT_PX, maxH)
+                        params.width = safeCoerce(params.width + dx.roundToInt(), minW, maxW)
+                        params.height = safeCoerce(params.height + dy.roundToInt(), minH, maxH)
                         params.x = safeCoerce(params.x, 0, max(0, screenW - params.width))
                         params.y = safeCoerce(params.y, 0, max(0, screenH - params.height))
                         windowManager.updateViewLayout(root, params)
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        clampAndApply(persist = true, reason = "resize-up")
+                        clampAndApply(persist = false, reason = "resize-up")
                         persistGeometry()
                         scheduleControlsHide()
                         true
@@ -1431,24 +1677,137 @@ class SubtitleOverlayController(
         val height: Int,
     )
 
+    /** Resolved pixel position and size for an orientation. */
+    data class OverlayGeometry(
+        val x: Int,
+        val y: Int,
+        val widthPx: Int,
+        val heightPx: Int,
+    )
+
     companion object {
         private const val TAG = "SubtitleOverlay"
         private const val MIN_WIDTH_PX = 200
         private const val MIN_HEIGHT_PX = 80
+        private const val MIN_WIDTH_DP = 200
+        private const val MIN_HEIGHT_DP = 76
         private const val EDGE_MARGIN_PX = 8
-        private const val CONTROLS_AUTO_HIDE_MS = 4_000L
-        private const val LOCK_IDLE_DIM_DELAY_MS = 2_500L
-        private const val LOCK_IDLE_ALPHA = 0.55f
+        private const val EDGE_MARGIN_DP = 8
+        private const val MAX_HEIGHT_RATIO = 0.58f
+        private const val CONTROLS_AUTO_HIDE_MS = 3_500L
+        private const val LOCK_IDLE_HIDE_DELAY_MS = 3_000L
+        private const val ORIENTATION_SETTLE_DELAY_MS = 100L
         private const val DEFAULT_MAX_OBSCURING_OPACITY = 0.8f
         private const val MIN_PASSTHROUGH_ALPHA = 0.05f
         private const val MAX_BACKGROUND_ALPHA = 0.95f
         private const val UNLOCK_BACKDROP_THRESHOLD = 0.25f
-        private const val UNLOCK_BACKDROP_MAX_ALPHA = 0.38f
+        private const val UNLOCK_BACKDROP_MAX_ALPHA = 0.42f
 
         internal const val BASE_WINDOW_FLAGS =
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+
+        fun isLandscapeMetrics(screenWidth: Int, screenHeight: Int): Boolean =
+            screenWidth > screenHeight
+
+        fun clampWidthPx(width: Int, screenW: Int, density: Float = 1f): Int {
+            if (screenW <= 0) return width.coerceAtLeast(1)
+            val marginPx = max(EDGE_MARGIN_PX, (EDGE_MARGIN_DP * density).roundToInt())
+            val minW = min(max(MIN_WIDTH_PX, (MIN_WIDTH_DP * density).roundToInt()), screenW)
+            val maxW = max(minW, screenW - marginPx * 2)
+            return width.coerceIn(minW, maxW)
+        }
+
+        fun clampHeightPx(height: Int, screenH: Int, density: Float = 1f): Int {
+            if (screenH <= 0) return height.coerceAtLeast(1)
+            val marginPx = max(EDGE_MARGIN_PX, (EDGE_MARGIN_DP * density).roundToInt())
+            val minH = min(max(MIN_HEIGHT_PX, (MIN_HEIGHT_DP * density).roundToInt()), screenH)
+            val maxH = max(minH, min((screenH * MAX_HEIGHT_RATIO).roundToInt(), screenH - marginPx * 2))
+            return height.coerceIn(minH, maxH)
+        }
+
+        /**
+         * Resolve pixel `(x, y, widthPx, heightPx)` for portrait or landscape:
+         * - Restores independent saved coordinates if the user has customized that orientation.
+         * - Otherwise maps relative alignment proportionally when rotating from a previous
+         *   screen (keeping centered boxes centered and mapping vertical placement smoothly),
+         *   or falls back to clean bottom-center defaults (`72%` portrait, `76%` landscape).
+         */
+        fun resolveOrientationGeometry(
+            settings: UserSettings,
+            isLandscape: Boolean,
+            screenW: Int,
+            screenH: Int,
+            density: Float,
+            prevScreenW: Int = 0,
+            prevScreenH: Int = 0,
+            prevX: Int = 0,
+            prevY: Int = 0,
+            prevW: Int = 0,
+            prevH: Int = 0,
+        ): OverlayGeometry {
+            val d = density.coerceAtLeast(0.5f)
+            val savedX = if (isLandscape) settings.overlayLandscapeX else settings.overlayX
+            val savedY = if (isLandscape) settings.overlayLandscapeY else settings.overlayY
+            val savedWidthDp = if (isLandscape) settings.overlayLandscapeWidthDp else settings.overlayWidthDp
+            val savedHeightDp = if (isLandscape) settings.overlayLandscapeHeightDp else settings.overlayHeightDp
+
+            val widthPx = clampWidthPx((savedWidthDp * d).roundToInt(), screenW, d)
+            val heightPx = clampHeightPx((savedHeightDp * d).roundToInt(), screenH, d)
+            val maxX = max(0, screenW - widthPx)
+            val maxY = max(0, screenH - heightPx)
+
+            if (savedX >= 0 && savedY >= 0) {
+                return OverlayGeometry(
+                    x = savedX.coerceIn(0, maxX),
+                    y = savedY.coerceIn(0, maxY),
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                )
+            }
+
+            if (prevScreenW > 0 && prevScreenH > 0 && prevW > 0 && prevH > 0) {
+                val prevCenterRatioX = (prevX + prevW * 0.5f) / prevScreenW.toFloat()
+                val x = if (kotlin.math.abs(prevCenterRatioX - 0.5f) <= 0.08f) {
+                    (screenW - widthPx) / 2
+                } else {
+                    val xRatio = (prevX.toFloat() / max(1, prevScreenW - prevW)).coerceIn(0f, 1f)
+                    (xRatio * maxX).roundToInt()
+                }
+                val yRatio = (prevY.toFloat() / max(1, prevScreenH - prevH)).coerceIn(0f, 1f)
+                val y = (yRatio * maxY).roundToInt()
+                return OverlayGeometry(
+                    x = x.coerceIn(0, maxX),
+                    y = y.coerceIn(0, maxY),
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                )
+            }
+
+            val defaultYRatio = if (isLandscape) 0.76f else 0.72f
+            return OverlayGeometry(
+                x = ((screenW - widthPx) / 2).coerceIn(0, maxX),
+                y = (screenH * defaultYRatio).roundToInt().coerceIn(0, maxY),
+                widthPx = widthPx,
+                heightPx = heightPx,
+            )
+        }
+
+        /**
+         * Bilingual divider alpha (`0..255`) fades all the way to `0` when idle so
+         * zero static lines remain on OLED screens.
+         */
+        fun idleDividerAlpha(idleFactor: Float): Int =
+            (70f * idleFactor.coerceIn(0f, 1f)).roundToInt().coerceIn(0, 255)
+
+        /**
+         * Output caption text to render: only show `"…"` while unlocked controls
+         * are actively visible; when idle or locked with no speech, render `""`
+         * so zero static pixels remain on screen.
+         */
+        fun displayOutputText(outputText: String, showPlaceholder: Boolean): String =
+            if (outputText.isNotBlank()) outputText else if (showPlaceholder) "…" else ""
 
         /** Add or remove FLAG_NOT_TOUCHABLE while preserving all other window flags. */
         fun effectiveWindowFlags(baseFlags: Int, locked: Boolean): Int =

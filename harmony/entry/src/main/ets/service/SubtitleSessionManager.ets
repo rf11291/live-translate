@@ -259,12 +259,19 @@ export class SubtitleSessionManager {
         await this.overlay.show(
           context,
           this.currentSettings,
-          (x: number, y: number, wVp: number, hVp: number) => {
+          (isLandscape: boolean, x: number, y: number, wVp: number, hVp: number) => {
             this.settingsRepo.update((draft: UserSettings) => {
-              draft.overlayX = x;
-              draft.overlayY = y;
-              draft.overlayWidthVp = wVp;
-              draft.overlayHeightVp = hVp;
+              if (isLandscape) {
+                draft.overlayLandscapeX = x;
+                draft.overlayLandscapeY = y;
+                draft.overlayLandscapeWidthVp = wVp;
+                draft.overlayLandscapeHeightVp = hVp;
+              } else {
+                draft.overlayX = x;
+                draft.overlayY = y;
+                draft.overlayWidthVp = wVp;
+                draft.overlayHeightVp = hVp;
+              }
             });
           },
           () => {
@@ -290,7 +297,13 @@ export class SubtitleSessionManager {
       this.unsubscribeSettings = this.settingsRepo.subscribe((next: UserSettings) => {
         const prev = this.currentSettings;
         this.currentSettings = next;
+        const geometryReset =
+          (next.overlayX < 0 && prev.overlayX >= 0) ||
+          (next.overlayY < 0 && prev.overlayY >= 0) ||
+          (next.overlayLandscapeX < 0 && prev.overlayLandscapeX >= 0) ||
+          (next.overlayLandscapeY < 0 && prev.overlayLandscapeY >= 0);
         const changed =
+          geometryReset ||
           prev.fontSizeFp !== next.fontSizeFp ||
           prev.backgroundAlpha !== next.backgroundAlpha ||
           prev.immersiveOverlay !== next.immersiveOverlay ||

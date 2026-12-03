@@ -23,7 +23,7 @@ struct Index {
   @State private currentTab: number = 0;
   @State private settings: UserSettings = new UserSettings();
   @State private session: SessionUiState = new SessionUiState();
-  @State private appVersion: string = '0.4.6';
+  @State private appVersion: string = '0.4.7';
 
   private readonly tabsController: HdsTabsController = new HdsTabsController();
   private readonly settingsRepo: UserSettingsRepository = UserSettingsRepository.getInstance();
@@ -62,9 +62,9 @@ struct Index {
   private resolveVersionName(): string {
     try {
       const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-      return info.versionName.length > 0 ? info.versionName : '0.4.6';
+      return info.versionName.length > 0 ? info.versionName : '0.4.7';
     } catch (_err) {
-      return '0.4.6';
+      return '0.4.7';
     }
   }
 

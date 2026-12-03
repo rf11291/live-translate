@@ -126,6 +126,22 @@ struct SubtitleOverlayPage {
 
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
+      if (this.backdropVisible) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .borderRadius(16)
+          .backgroundColor(this.backdropColor())
+          .backdropBlur(this.fallbackBackdropBlur())
+          .border({
+            width: (this.bgAlpha >= 0.05 || this.immersiveGlass) ? 0.5 : 0,
+            color: this.computeBorderColor()
+          })
+          .systemMaterial(this.getOverlayImmersiveMaterial())
+          .hitTestBehavior(HitTestMode.None)
+          .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
+      }
+
       Column() {
         // ---- Top control strip: drag grabber + lock + close ----
         // While locked, reserve strip height invisibly so the floating unlock
@@ -224,13 +240,13 @@ struct SubtitleOverlayPage {
           Divider()
             .width('100%')
             .strokeWidth(0.8)
-            .color(this.backdropVisible ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.14)')
+            .color(this.backdropVisible ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.0)')
             .margin({ top: 4, bottom: 4 })
         }
 
         // ---- Translation pane (always visible) ----
         Scroll(this.outputScroller) {
-          Text(this.outputText.length > 0 ? this.outputText : '…')
+          Text(this.outputText.length > 0 ? this.outputText : ((this.controlsVisible && !this.locked) ? '…' : ''))
             .width('100%')
             .fontSize(this.fontSizeFp)
             .fontWeight(FontWeight.Medium)
@@ -299,13 +315,10 @@ struct SubtitleOverlayPage {
     .height('100%')
     .borderRadius(16)
     .clip(true)
-    .backgroundColor(this.backdropColor())
-    .backdropBlur(this.fallbackBackdropBlur())
-    .border({
-      width: this.backdropVisible && (this.bgAlpha >= 0.05 || this.immersiveGlass) ? 0.5 : 0,
-      color: this.computeBorderColor()
+    .backgroundColor('rgba(0, 0, 0, 0.0)')
+    .hitTestBehavior(HitTestMode.Default)
+    .onTouch((event: TouchEvent) => {
+      this.controller.onOverlayTouch(event.type);
     })
-    .animation({ duration: 240, curve: Curve.EaseOut })
-    .systemMaterial(this.getOverlayImmersiveMaterial())
   }
 }

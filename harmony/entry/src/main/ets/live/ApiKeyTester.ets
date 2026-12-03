@@ -27,7 +27,6 @@ interface ProbeContentPayload {
 
 interface ProbeGenConfigPayload {
   maxOutputTokens: number;
-  temperature: number;
 }
 
 interface ProbeEnvelopePayload {
@@ -46,18 +45,44 @@ interface ApiErrorEnvelope {
 }
 
 export class ApiKeyTester {
-  static readonly FREE_LOW_QUOTA_MODELS: Array<string> = [
-    'gemma-3-1b-it',
-    'gemma-4-26b-a4b-it',
+  static readonly DEFAULT_TEST_MODEL: string = UserSettingsDefaults.TEST_MODEL_ID;
+  private static readonly FALLBACK_MODELS_WHEN_DEFAULT: Array<string> = [
     'gemini-3.1-flash-lite',
-    'gemini-2.5-flash-lite'
+    'gemini-4-hydrogen'
   ];
 
   private static readonly DEFAULT_REST_ORIGIN: string = 'https://generativelanguage.googleapis.com';
 
+  private static candidateModelsFor(testModelId: string): Array<string> {
+    let primary = testModelId.trim();
+    if (primary.startsWith('models/')) {
+      primary = primary.substring('models/'.length);
+    }
+    if (primary.length === 0) {
+      primary = ApiKeyTester.DEFAULT_TEST_MODEL;
+    }
+    if (primary === ApiKeyTester.DEFAULT_TEST_MODEL) {
+      const list: Array<string> = [primary];
+      for (let i = 0; i < ApiKeyTester.FALLBACK_MODELS_WHEN_DEFAULT.length; i++) {
+        list.push(ApiKeyTester.FALLBACK_MODELS_WHEN_DEFAULT[i]);
+      }
+      return list;
+    }
+    return [primary];
+  }
+
+  private static delayMs(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      setTimeout(() => {
+        resolve();
+      }, ms);
+    });
+  }
+
   static async testApiKey(
     endpoint: string,
     apiKey: string,
+    testModelId: string = ApiKeyTester.DEFAULT_TEST_MODEL,
     fallbackLiveModelId: string = UserSettingsDefaults.MODEL_ID,
     targetLanguageCode: string = UserSettingsDefaults.TARGET_LANGUAGE
   ): Promise<ApiKeyTestOutcome> {
@@ -68,56 +93,73 @@ export class ApiKeyTester {
 
     const origin = ApiKeyTester.resolveRestOrigin(endpoint);
     const payload = ApiKeyTester.buildMinimalProbePayload();
+    const candidates = ApiKeyTester.candidateModelsFor(testModelId);
 
     let lastModelMissingErr = '';
     let allRoutesNotFound = true;
 
-    for (let i = 0; i < ApiKeyTester.FREE_LOW_QUOTA_MODELS.length; i++) {
-      const model = ApiKeyTester.FREE_LOW_QUOTA_MODELS[i];
+    for (let i = 0; i < candidates.length; i++) {
+      const model = candidates[i];
       const url = `${origin}/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${trimmedKey}`;
-      const client = http.createHttp();
-      const startMs = Date.now();
-      try {
-        const response = await client.request(url, {
-          method: http.RequestMethod.POST,
-          extraData: payload,
-          connectTimeout: 15000,
-          readTimeout: 20000,
-          expectDataType: http.HttpDataType.STRING,
-          header: {
-            'Content-Type': 'application/json',
-            'Accept': 'text/event-stream'
-          }
-        });
-        const elapsedMs = Math.max(1, Date.now() - startMs);
-        const code = response.responseCode;
-        const body = typeof response.result === 'string' ? response.result : '';
+      let attempt = 0;
+      let tryNextModel = false;
 
-        if (code >= 200 && code < 300) {
-          allRoutesNotFound = false;
-          const streamErr = ApiKeyTester.parseErrorFromSseOrJson(body);
-          if (streamErr.length > 0) {
-            return new ApiKeyTestOutcome(false, 0, model, streamErr);
-          }
-          return new ApiKeyTestOutcome(true, elapsedMs, model, '');
-        }
+      while (attempt < 2) {
+        attempt++;
+        const client = http.createHttp();
+        const startMs = Date.now();
+        try {
+          const response = await client.request(url, {
+            method: http.RequestMethod.POST,
+            extraData: payload,
+            connectTimeout: 15000,
+            readTimeout: 20000,
+            expectDataType: http.HttpDataType.STRING,
+            header: {
+              'Content-Type': 'application/json',
+              'Accept': 'text/event-stream'
+            }
+          });
+          const elapsedMs = Math.max(1, Date.now() - startMs);
+          const code = response.responseCode;
+          const body = typeof response.result === 'string' ? response.result : '';
 
-        const errMsg = ApiKeyTester.extractApiErrorMessage(code, body);
-        if (ApiKeyTester.isModelOrRouteUnavailable(code, body)) {
-          if (!ApiKeyTester.isPureRouteNotFound(code, body)) {
+          if (code >= 200 && code < 300) {
             allRoutesNotFound = false;
+            const streamErr = ApiKeyTester.parseErrorFromSseOrJson(body);
+            if (streamErr.length > 0) {
+              return new ApiKeyTestOutcome(false, 0, model, streamErr);
+            }
+            return new ApiKeyTestOutcome(true, elapsedMs, model, '');
           }
-          lastModelMissingErr = errMsg;
-          continue;
+
+          const errMsg = ApiKeyTester.extractApiErrorMessage(code, body);
+          if (code === 503 && attempt === 1) {
+            allRoutesNotFound = false;
+            await ApiKeyTester.delayMs(400);
+            continue;
+          }
+          if (ApiKeyTester.isModelOrRouteUnavailable(code, body)) {
+            if (!ApiKeyTester.isPureRouteNotFound(code, body)) {
+              allRoutesNotFound = false;
+            }
+            lastModelMissingErr = errMsg;
+            tryNextModel = true;
+            break;
+          }
+          allRoutesNotFound = false;
+          return new ApiKeyTestOutcome(false, 0, model, errMsg);
+        } catch (err) {
+          allRoutesNotFound = false;
+          const msg = err instanceof Error ? err.message : String(err);
+          return new ApiKeyTestOutcome(false, 0, model, msg.length > 0 ? msg : 'Network error');
+        } finally {
+          client.destroy();
         }
-        allRoutesNotFound = false;
-        return new ApiKeyTestOutcome(false, 0, model, errMsg);
-      } catch (err) {
-        allRoutesNotFound = false;
-        const msg = err instanceof Error ? err.message : String(err);
-        return new ApiKeyTestOutcome(false, 0, model, msg.length > 0 ? msg : 'Network error');
-      } finally {
-        client.destroy();
+      }
+
+      if (tryNextModel) {
+        continue;
       }
     }
 
@@ -154,8 +196,7 @@ export class ApiKeyTester {
         }
       ],
       generationConfig: {
-        maxOutputTokens: 1,
-        temperature: 0
+        maxOutputTokens: 8
       }
     };
     return JSON.stringify(envelope);

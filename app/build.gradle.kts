@@ -20,9 +20,9 @@ android {
         applicationId = "com.livetranslate.app"
         minSdk = 29
         targetSdk = 35
-        // CI can override: -PVERSION_CODE=2 -PVERSION_NAME=0.4.6
-        versionCode = (findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 6
-        versionName = (findProperty("VERSION_NAME") as String?) ?: "0.4.6"
+        // CI can override: -PVERSION_CODE=2 -PVERSION_NAME=0.4.7
+        versionCode = (findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 7
+        versionName = (findProperty("VERSION_NAME") as String?) ?: "0.4.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

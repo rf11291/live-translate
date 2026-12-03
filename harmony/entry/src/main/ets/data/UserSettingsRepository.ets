@@ -57,6 +57,9 @@ export class UserSettingsRepository {
     mutator(next);
     next.endpoint = next.endpoint.trim().length > 0 ? next.endpoint.trim() : UserSettingsDefaults.ENDPOINT;
     next.modelId = next.modelId.trim().length > 0 ? next.modelId.trim() : UserSettingsDefaults.MODEL_ID;
+    next.testModelId = next.testModelId.trim().length > 0
+      ? next.testModelId.trim()
+      : UserSettingsDefaults.TEST_MODEL_ID;
     next.targetLanguageCode = SupportedLanguages.canonicalOrDefault(next.targetLanguageCode);
     next.fontSizeFp = Math.max(12, Math.min(32, Math.round(next.fontSizeFp)));
     next.backgroundAlpha = Math.max(0, Math.min(0.95, next.backgroundAlpha));
@@ -77,6 +80,10 @@ export class UserSettingsRepository {
       draft.overlayY = UserSettingsDefaults.OVERLAY_Y;
       draft.overlayWidthVp = UserSettingsDefaults.OVERLAY_WIDTH_VP;
       draft.overlayHeightVp = UserSettingsDefaults.OVERLAY_HEIGHT_VP;
+      draft.overlayLandscapeX = UserSettingsDefaults.OVERLAY_LANDSCAPE_X;
+      draft.overlayLandscapeY = UserSettingsDefaults.OVERLAY_LANDSCAPE_Y;
+      draft.overlayLandscapeWidthVp = UserSettingsDefaults.OVERLAY_LANDSCAPE_WIDTH_VP;
+      draft.overlayLandscapeHeightVp = UserSettingsDefaults.OVERLAY_LANDSCAPE_HEIGHT_VP;
     });
   }
 
@@ -105,6 +112,8 @@ export class UserSettingsRepository {
           p.flush().catch(() => {});
         }
       }
+      const rawTestModel = String(p.getSync('testModelId', UserSettingsDefaults.TEST_MODEL_ID)).trim();
+      s.testModelId = rawTestModel.length > 0 ? rawTestModel : UserSettingsDefaults.TEST_MODEL_ID;
       s.targetLanguageCode = SupportedLanguages.canonicalOrDefault(
         String(p.getSync('targetLanguageCode', UserSettingsDefaults.TARGET_LANGUAGE))
       );
@@ -118,6 +127,14 @@ export class UserSettingsRepository {
       s.overlayY = Number(p.getSync('overlayY', UserSettingsDefaults.OVERLAY_Y));
       s.overlayWidthVp = Number(p.getSync('overlayWidthVp', UserSettingsDefaults.OVERLAY_WIDTH_VP));
       s.overlayHeightVp = Number(p.getSync('overlayHeightVp', UserSettingsDefaults.OVERLAY_HEIGHT_VP));
+      s.overlayLandscapeX = Number(p.getSync('overlayLandscapeX', UserSettingsDefaults.OVERLAY_LANDSCAPE_X));
+      s.overlayLandscapeY = Number(p.getSync('overlayLandscapeY', UserSettingsDefaults.OVERLAY_LANDSCAPE_Y));
+      s.overlayLandscapeWidthVp = Number(
+        p.getSync('overlayLandscapeWidthVp', UserSettingsDefaults.OVERLAY_LANDSCAPE_WIDTH_VP)
+      );
+      s.overlayLandscapeHeightVp = Number(
+        p.getSync('overlayLandscapeHeightVp', UserSettingsDefaults.OVERLAY_LANDSCAPE_HEIGHT_VP)
+      );
       s.audioSourceMode = audioSourceFromStorage(
         String(p.getSync('audioSourceMode', AudioSourceMode.MEDIA))
       );
@@ -135,6 +152,7 @@ export class UserSettingsRepository {
     try {
       p.putSync('endpoint', s.endpoint);
       p.putSync('modelId', s.modelId);
+      p.putSync('testModelId', s.testModelId);
       p.putSync('migratedGemini4Model', true);
       p.putSync('targetLanguageCode', s.targetLanguageCode);
       p.putSync('fontSizeFp', s.fontSizeFp);
@@ -147,6 +165,10 @@ export class UserSettingsRepository {
       p.putSync('overlayY', s.overlayY);
       p.putSync('overlayWidthVp', s.overlayWidthVp);
       p.putSync('overlayHeightVp', s.overlayHeightVp);
+      p.putSync('overlayLandscapeX', s.overlayLandscapeX);
+      p.putSync('overlayLandscapeY', s.overlayLandscapeY);
+      p.putSync('overlayLandscapeWidthVp', s.overlayLandscapeWidthVp);
+      p.putSync('overlayLandscapeHeightVp', s.overlayLandscapeHeightVp);
       p.putSync('audioSourceMode', s.audioSourceMode);
       await p.flush();
     } catch (err) {

@@ -7,6 +7,16 @@ import org.junit.Test
 
 class ApiKeyTesterTest {
     @Test
+    fun defaultTestModelIsGemini35FlashLiteAndHonorsCustomModel() {
+        assertEquals("gemini-3.5-flash-lite", ApiKeyTester.DEFAULT_TEST_MODEL)
+        val defaultCandidates = ApiKeyTester.candidateModelsFor("")
+        assertEquals("gemini-3.5-flash-lite", defaultCandidates.first())
+
+        val customCandidates = ApiKeyTester.candidateModelsFor("models/gemini-4-hydrogen")
+        assertEquals(listOf("gemini-4-hydrogen"), customCandidates)
+    }
+
+    @Test
     fun resolvesRestOriginFromOfficialAndCustomProxyEndpoints() {
         assertEquals(
             "https://generativelanguage.googleapis.com",
@@ -44,9 +54,10 @@ class ApiKeyTesterTest {
     }
 
     @Test
-    fun minimalProbePayloadUsesOneMaxOutputToken() {
+    fun minimalProbePayloadIsCompactAndGemini3Compatible() {
         val payload = ApiKeyTester.buildMinimalProbePayload()
-        assertTrue(payload.contains("\"maxOutputTokens\":1"))
+        assertTrue(payload.contains("\"maxOutputTokens\":8"))
         assertTrue(payload.contains("\"text\":\"1\""))
+        assertFalse(payload.contains("\"temperature\""))
     }
 }

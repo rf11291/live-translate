@@ -18,6 +18,7 @@ class UserSettingsRepository(private val context: Context) {
     private object Keys {
         val endpoint = stringPreferencesKey("endpoint")
         val modelId = stringPreferencesKey("model_id")
+        val testModelId = stringPreferencesKey("test_model_id")
         val targetLanguage = stringPreferencesKey("target_language")
         val fontSizeSp = floatPreferencesKey("font_size_sp")
         val backgroundAlpha = floatPreferencesKey("background_alpha")
@@ -28,6 +29,10 @@ class UserSettingsRepository(private val context: Context) {
         val overlayY = intPreferencesKey("overlay_y")
         val overlayWidthDp = intPreferencesKey("overlay_width_dp")
         val overlayHeightDp = intPreferencesKey("overlay_height_dp")
+        val overlayLandscapeX = intPreferencesKey("overlay_landscape_x")
+        val overlayLandscapeY = intPreferencesKey("overlay_landscape_y")
+        val overlayLandscapeWidthDp = intPreferencesKey("overlay_landscape_width_dp")
+        val overlayLandscapeHeightDp = intPreferencesKey("overlay_landscape_height_dp")
         val audioSourceMode = stringPreferencesKey("audio_source_mode")
         val migratedGemini4Model = booleanPreferencesKey("migrated_gemini4_model")
     }
@@ -53,6 +58,7 @@ class UserSettingsRepository(private val context: Context) {
             val next = transform(current)
             prefs[Keys.endpoint] = next.endpoint
             prefs[Keys.modelId] = next.modelId
+            prefs[Keys.testModelId] = next.testModelId.trim().ifBlank { UserSettings.Defaults.TEST_MODEL_ID }
             prefs[Keys.migratedGemini4Model] = true
             prefs[Keys.targetLanguage] = next.targetLanguageCode
             prefs[Keys.fontSizeSp] = next.fontSizeSp
@@ -64,6 +70,10 @@ class UserSettingsRepository(private val context: Context) {
             prefs[Keys.overlayY] = next.overlayY
             prefs[Keys.overlayWidthDp] = next.overlayWidthDp
             prefs[Keys.overlayHeightDp] = next.overlayHeightDp
+            prefs[Keys.overlayLandscapeX] = next.overlayLandscapeX
+            prefs[Keys.overlayLandscapeY] = next.overlayLandscapeY
+            prefs[Keys.overlayLandscapeWidthDp] = next.overlayLandscapeWidthDp
+            prefs[Keys.overlayLandscapeHeightDp] = next.overlayLandscapeHeightDp
             prefs[Keys.audioSourceMode] = next.audioSourceMode.name
         }
     }
@@ -74,6 +84,14 @@ class UserSettingsRepository(private val context: Context) {
                 fontSizeSp = UserSettings.Defaults.FONT_SIZE_SP,
                 backgroundAlpha = UserSettings.Defaults.BACKGROUND_ALPHA,
                 bilingual = UserSettings.Defaults.BILINGUAL,
+                overlayX = UserSettings.Defaults.OVERLAY_X,
+                overlayY = UserSettings.Defaults.OVERLAY_Y,
+                overlayWidthDp = UserSettings.Defaults.OVERLAY_WIDTH_DP,
+                overlayHeightDp = UserSettings.Defaults.OVERLAY_HEIGHT_DP,
+                overlayLandscapeX = UserSettings.Defaults.OVERLAY_LANDSCAPE_X,
+                overlayLandscapeY = UserSettings.Defaults.OVERLAY_LANDSCAPE_Y,
+                overlayLandscapeWidthDp = UserSettings.Defaults.OVERLAY_LANDSCAPE_WIDTH_DP,
+                overlayLandscapeHeightDp = UserSettings.Defaults.OVERLAY_LANDSCAPE_HEIGHT_DP,
             )
         }
     }
@@ -87,9 +105,15 @@ class UserSettingsRepository(private val context: Context) {
                 UserSettings.Defaults.MODEL_ID
             else -> storedModel
         }
+        val storedTestModel = this[Keys.testModelId]?.trim()
         return UserSettings(
             endpoint = this[Keys.endpoint] ?: UserSettings.Defaults.ENDPOINT,
             modelId = resolvedModel,
+            testModelId = if (storedTestModel.isNullOrEmpty()) {
+                UserSettings.Defaults.TEST_MODEL_ID
+            } else {
+                storedTestModel
+            },
             targetLanguageCode = SupportedLanguages.canonicalOrDefault(
                 this[Keys.targetLanguage] ?: UserSettings.Defaults.TARGET_LANGUAGE,
             ),
@@ -103,6 +127,14 @@ class UserSettingsRepository(private val context: Context) {
             overlayY = this[Keys.overlayY] ?: UserSettings.Defaults.OVERLAY_Y,
             overlayWidthDp = this[Keys.overlayWidthDp] ?: UserSettings.Defaults.OVERLAY_WIDTH_DP,
             overlayHeightDp = this[Keys.overlayHeightDp] ?: UserSettings.Defaults.OVERLAY_HEIGHT_DP,
+            overlayLandscapeX = this[Keys.overlayLandscapeX]
+                ?: UserSettings.Defaults.OVERLAY_LANDSCAPE_X,
+            overlayLandscapeY = this[Keys.overlayLandscapeY]
+                ?: UserSettings.Defaults.OVERLAY_LANDSCAPE_Y,
+            overlayLandscapeWidthDp = this[Keys.overlayLandscapeWidthDp]
+                ?: UserSettings.Defaults.OVERLAY_LANDSCAPE_WIDTH_DP,
+            overlayLandscapeHeightDp = this[Keys.overlayLandscapeHeightDp]
+                ?: UserSettings.Defaults.OVERLAY_LANDSCAPE_HEIGHT_DP,
             audioSourceMode = AudioSourceMode.fromStorage(this[Keys.audioSourceMode]),
         )
     }

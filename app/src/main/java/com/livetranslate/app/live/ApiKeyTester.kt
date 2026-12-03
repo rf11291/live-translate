@@ -4,6 +4,7 @@ import com.livetranslate.app.R
 import com.livetranslate.app.data.UserSettings
 import com.livetranslate.app.util.AppStrings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -12,7 +13,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -22,29 +22,22 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 /**
- * Lightweight, zero-cost / minimum-quota API Key tester with First-Token Latency (TTFT).
+ * Lightweight, free-tier API Key tester with First-Token Latency (TTFT) and custom test model.
  *
- * Design:
- * - Uses Google AI Studio's free-only open model tier (`gemma-3-1b-it`, `gemma-4-26b-a4b-it`)
- *   first so testing consumes $0 and zero Live Translate quota, with automatic fallback to
- *   lightweight free-tier Flash-Lite (`gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`) when
- *   a custom compatible proxy only exposes `gemini-*` models.
- * - Sends a 1-token prompt (`"1"`) with `maxOutputTokens = 1` over SSE
- *   (`:streamGenerateContent?alt=sse`) and measures exact First-Token Latency (TTFT)
- *   as soon as the first candidate chunk arrives.
- * - Falls back to WebSocket `BidiGenerateContent` setup handshake timing only when all REST
- *   routes return HTTP 404/405 (e.g. WebSocket-only custom relays).
+ * Defaults to `gemini-3.5-flash-lite` (15 RPM / 250K TPM / 500 RPD on Google AI Studio free tier,
+ * stable production serving without Gemma cold-start 503 errors) and honors any user-configured
+ * custom [testModelId]. Includes one short retry on transient HTTP 503.
  */
 object ApiKeyTester {
-    /** Ordered from lowest-cost free-only open tier to free-tier Flash-Lite fallback. */
-    val FREE_LOW_QUOTA_MODELS: List<String> = listOf(
-        "gemma-3-1b-it",
-        "gemma-4-26b-a4b-it",
+    const val DEFAULT_TEST_MODEL: String = UserSettings.Defaults.TEST_MODEL_ID
+
+    private val FALLBACK_MODELS_WHEN_DEFAULT: List<String> = listOf(
         "gemini-3.1-flash-lite",
-        "gemini-2.5-flash-lite",
+        "gemini-4-hydrogen",
     )
 
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private val jsonFormat = Json { ignoreUnknownKeys = true }
 
     private val httpClient by lazy {
         LiveTranslateClient.sharedHttpClient.newBuilder()
@@ -60,9 +53,21 @@ object ApiKeyTester {
         val modelUsed: String,
     )
 
+    internal fun candidateModelsFor(testModelId: String): List<String> {
+        val primary = testModelId.trim()
+            .removePrefix("models/")
+            .ifEmpty { DEFAULT_TEST_MODEL }
+        return if (primary == DEFAULT_TEST_MODEL) {
+            listOf(primary) + FALLBACK_MODELS_WHEN_DEFAULT
+        } else {
+            listOf(primary)
+        }
+    }
+
     suspend fun testApiKey(
         endpoint: String,
         apiKey: String,
+        testModelId: String = DEFAULT_TEST_MODEL,
         fallbackLiveModelId: String = UserSettings.Defaults.MODEL_ID,
         targetLanguageCode: String = UserSettings.Defaults.TARGET_LANGUAGE,
     ): Result<TestOutcome> = withContext(Dispatchers.IO) {
@@ -74,106 +79,119 @@ object ApiKeyTester {
         }
         val origin = resolveRestOrigin(endpoint)
         val payload = buildMinimalProbePayload()
+        val candidates = candidateModelsFor(testModelId)
 
         var lastModelMissingError: String? = null
         var allRoutesNotFound = true
 
-        for (model in FREE_LOW_QUOTA_MODELS) {
+        for (model in candidates) {
             val url = "$origin/v1beta/models/$model:streamGenerateContent?alt=sse&key=$trimmedKey"
-            val request = Request.Builder()
-                .url(url)
-                .header("Accept", "text/event-stream")
-                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
+            var attempt = 0
+            var step: ProbeStep = ProbeStep.TryNextModel
 
-            val startNs = System.nanoTime()
-            val step = runCatching {
-                httpClient.newCall(request).execute().use { response ->
-                    val code = response.code
-                    if (code !in 200..299) {
-                        val rawBody = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
-                        val errMsg = extractApiErrorMessage(code, rawBody)
-                        if (isModelOrRouteUnavailable(code, rawBody)) {
-                            if (!isPureRouteNotFound(code, rawBody)) {
+            while (attempt < 2) {
+                attempt++
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Accept", "text/event-stream")
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+
+                val startNs = System.nanoTime()
+                step = runCatching {
+                    httpClient.newCall(request).execute().use { response ->
+                        val code = response.code
+                        if (code !in 200..299) {
+                            val rawBody = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                            val errMsg = extractApiErrorMessage(code, rawBody)
+                            if (code == 503 && attempt == 1) {
                                 allRoutesNotFound = false
+                                return@use ProbeStep.RetryTransient503(errMsg)
                             }
-                            lastModelMissingError = errMsg
-                            return@use ProbeStep.TryNextModel
+                            if (isModelOrRouteUnavailable(code, rawBody)) {
+                                if (!isPureRouteNotFound(code, rawBody)) {
+                                    allRoutesNotFound = false
+                                }
+                                lastModelMissingError = errMsg
+                                return@use ProbeStep.TryNextModel
+                            }
+                            allRoutesNotFound = false
+                            return@use ProbeStep.Done(Result.failure(Exception(errMsg)))
                         }
+
                         allRoutesNotFound = false
-                        return@use ProbeStep.Done(Result.failure(Exception(errMsg)))
-                    }
-
-                    allRoutesNotFound = false
-                    val stream = response.body?.byteStream()
-                        ?: return@use ProbeStep.Done(
-                            Result.success(
-                                TestOutcome(
-                                    firstTokenLatencyMs = elapsedMsSince(startNs),
-                                    modelUsed = model,
+                        val stream = response.body?.byteStream()
+                            ?: return@use ProbeStep.Done(
+                                Result.success(
+                                    TestOutcome(
+                                        firstTokenLatencyMs = elapsedMsSince(startNs),
+                                        modelUsed = model,
+                                    ),
                                 ),
-                            ),
-                        )
+                            )
 
-                    BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
-                        val bufferedJson = StringBuilder()
-                        var firstTokenMs: Long? = null
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            val trimmed = line.trim()
-                            if (trimmed.isEmpty()) continue
-                            if (trimmed.startsWith("data:")) {
-                                val dataJson = trimmed.removePrefix("data:").trim()
-                                if (dataJson.isEmpty() || dataJson == "[DONE]") continue
-                                val chunkErr = parseStreamErrorIfAny(dataJson)
-                                if (chunkErr != null) {
-                                    return@use ProbeStep.Done(Result.failure(Exception(chunkErr)))
-                                }
-                                if (chunkHasCandidate(dataJson)) {
-                                    firstTokenMs = elapsedMsSince(startNs)
-                                    break
-                                }
-                            } else {
-                                if (bufferedJson.length < 8_192) {
+                        BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+                            val bufferedJson = StringBuilder()
+                            var firstTokenMs: Long? = null
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                val trimmed = line.trim()
+                                if (trimmed.isEmpty()) continue
+                                if (trimmed.startsWith("data:")) {
+                                    val dataJson = trimmed.removePrefix("data:").trim()
+                                    if (dataJson.isEmpty() || dataJson == "[DONE]") continue
+                                    val chunkErr = parseStreamErrorIfAny(dataJson)
+                                    if (chunkErr != null) {
+                                        return@use ProbeStep.Done(Result.failure(Exception(chunkErr)))
+                                    }
+                                    if (chunkHasCandidate(dataJson)) {
+                                        firstTokenMs = elapsedMsSince(startNs)
+                                        break
+                                    }
+                                } else if (bufferedJson.length < 8_192) {
                                     bufferedJson.append(trimmed)
                                 }
                             }
-                        }
-                        val measuredMs = firstTokenMs ?: run {
-                            val whole = bufferedJson.toString()
-                            val wholeErr = parseStreamErrorIfAny(whole)
-                            if (wholeErr != null) {
-                                return@use ProbeStep.Done(Result.failure(Exception(wholeErr)))
+                            val measuredMs = firstTokenMs ?: run {
+                                val whole = bufferedJson.toString()
+                                val wholeErr = parseStreamErrorIfAny(whole)
+                                if (wholeErr != null) {
+                                    return@use ProbeStep.Done(Result.failure(Exception(wholeErr)))
+                                }
+                                elapsedMsSince(startNs)
                             }
-                            elapsedMsSince(startNs)
-                        }
-                        ProbeStep.Done(
-                            Result.success(
-                                TestOutcome(
-                                    firstTokenLatencyMs = measuredMs,
-                                    modelUsed = model,
+                            ProbeStep.Done(
+                                Result.success(
+                                    TestOutcome(
+                                        firstTokenLatencyMs = measuredMs,
+                                        modelUsed = model,
+                                    ),
                                 ),
-                            ),
-                        )
+                            )
+                        }
                     }
+                }.getOrElse { e ->
+                    allRoutesNotFound = false
+                    ProbeStep.Done(Result.failure(Exception(e.message ?: e.javaClass.simpleName)))
                 }
-            }.getOrElse { e ->
-                allRoutesNotFound = false
-                ProbeStep.Done(
-                    Result.failure(
-                        Exception(e.message ?: e.javaClass.simpleName),
-                    ),
-                )
+
+                if (step is ProbeStep.RetryTransient503) {
+                    delay(400L)
+                    continue
+                }
+                break
             }
 
-            when (step) {
-                is ProbeStep.Done -> return@withContext step.result
+            when (val finalStep = step) {
+                is ProbeStep.Done -> return@withContext finalStep.result
+                is ProbeStep.RetryTransient503 ->
+                    return@withContext Result.failure(Exception(finalStep.message))
                 ProbeStep.TryNextModel -> continue
             }
         }
 
-        // Only if the custom endpoint looks like a WebSocket-only proxy (all REST routes 404/405),
-        // fall back to WebSocket setup handshake timing.
+        // Only if all REST routes returned pure HTTP 404/405 (WebSocket-only custom proxy),
+        // fall back to WebSocket handshake timing.
         if (allRoutesNotFound) {
             val wsClient = LiveTranslateClient()
             val startNs = System.nanoTime()
@@ -204,15 +222,14 @@ object ApiKeyTester {
 
     private sealed class ProbeStep {
         data object TryNextModel : ProbeStep()
+        data class RetryTransient503(val message: String) : ProbeStep()
         data class Done(val result: Result<TestOutcome>) : ProbeStep()
     }
 
     private fun elapsedMsSince(startNs: Long): Long =
         ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
-    private val jsonFormat = Json { ignoreUnknownKeys = true }
-
-    /** 1 input token + max 1 output token to minimize quota consumption. */
+    /** Minimal 1-token prompt; stream closes immediately after the first candidate chunk. */
     internal fun buildMinimalProbePayload(): String =
         buildJsonObject {
             put(
@@ -233,16 +250,11 @@ object ApiKeyTester {
             put(
                 "generationConfig",
                 buildJsonObject {
-                    put("maxOutputTokens", JsonPrimitive(1))
-                    put("temperature", JsonPrimitive(0))
+                    put("maxOutputTokens", JsonPrimitive(8))
                 },
             )
         }.toString()
 
-    /**
-     * Converts a Gemini Live WebSocket endpoint (or custom reverse-proxy URL) into
-     * its corresponding HTTP(S) base URL before `/v1beta` or `/ws/`.
-     */
     internal fun resolveRestOrigin(endpoint: String): String {
         var cleaned = endpoint.trim().trim('"', '\'')
         if (cleaned.isEmpty()) return DEFAULT_REST_ORIGIN
@@ -345,7 +357,6 @@ object ApiKeyTester {
     private fun isPureRouteNotFound(httpCode: Int, body: String): Boolean {
         if (httpCode != 404 && httpCode != 405) return false
         val lower = body.lowercase()
-        // Google's JSON 404 for an unknown model has `"status": "NOT_FOUND"` and mentions `models/`.
         return !lower.contains("models/")
     }
 

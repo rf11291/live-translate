@@ -23,13 +23,13 @@ The **HarmonyOS 7** edition (under `harmony/`) is built natively with **ArkUI**,
 | **Platforms** | **Android 10+** (Jetpack Compose + MIUIX) and **HarmonyOS 7 / API 26** (native ArkUI + `HdsTabs` + `ImmersiveMaterial`, adaptive layout for `phone` / `tablet` / `2in1`) |
 | **Subtitles tab** | Target language (remembered; source is auto-detected), audio source, start / stop, status and preview |
 | **Audio source** | Media / microphone / media+mic (remembered; mic-only skips playback-capture permission) |
-| **Floating overlay** | Over other apps (`WindowManager` on Android; `WindowType.TYPE_FLOAT` + optional HarmonyOS 7 **Immersive Glass** on HarmonyOS); after brief inactivity, the top bar, resize handle, and background smoothly fade to transparent so subtitles float cleanly without obstructing video — tap or drag to wake; lock enables click-through |
+| **Floating overlay** | Over other apps (`WindowManager` on Android; `WindowType.TYPE_FLOAT` + optional HarmonyOS 7 **Immersive Glass** on HarmonyOS); adapts smoothly across **portrait & landscape** with independent per-orientation geometry; after brief stillness, ALL chrome (background, border, divider, resize handle, and **lock button**) fades to 100% transparent to prevent OLED burn-in — touch the region to reveal |
 | **Display modes** | Translation only, or bilingual (source + translation with a divider). If the audio is already in the target language, the overlay collapses to a single line |
 | **Auto-scroll** | Separate panes for source / translation; **scrolls one line only when a line wraps** (Android) / smoothly tracks the latest lines (HarmonyOS). Display text is split after sentence-ending punctuation once a line is long enough, so the stream stays readable |
 | **Audio capture** | Android: `MediaProjection` + `AudioPlaybackCapture` / `AudioRecord` → 16 kHz PCM<br>HarmonyOS: `AudioCapturer` (`SOURCE_TYPE_PLAYBACK_CAPTURE` + `requestPlaybackCaptureStart` / `SOURCE_TYPE_MIC`) → 16 kHz PCM |
 | **Live API** | WebSocket + `translationConfig`, defaulting to `gemini-4-live-translate`. Sliding-window context compression + session resumption with auto-reconnect, so long sessions survive the server's ~10-minute connection cap |
 | **Translated voice** | Off by default; plays in parallel without pausing the video; volume up to **200%** (digital gain) |
-| **Named API keys** | Up to 10 keys (`Name + Key`); active key stays fixed until it errors or hits quota; test individual keys or all keys via a free minimal-quota model with **First-Token Latency (TTFT)** |
+| **Named API keys** | Up to 50 keys (`Name + Key`) with **batch import / export** (plain lines & JSON) and delete confirmation; active key stays fixed until it errors or hits quota; test individual keys or all keys via `gemini-3.5-flash-lite` (customizable test model) with **First-Token Latency (TTFT)** |
 | **High refresh rate** | Requests maximum native display refresh rate (120Hz / 144Hz / 165Hz+) on app & overlay windows with zero-jank tab transitions |
 | **Export** | After stop, export this session as Markdown (Android: saved to Downloads; HarmonyOS: saved via system `DocumentViewPicker`) |
 | **Settings** | Endpoint / named keys / model presets, TTFT test, font size, background opacity, HarmonyOS immersive glass toggle, permissions & about |
@@ -73,12 +73,13 @@ The **HarmonyOS 7** edition (under `harmony/`) is built natively with **ArkUI**,
 ### 2. Configure API
 
 1. Open the app → **Settings**
-2. Enter one or more **API keys** (`Name + Key` cards, up to 10; tap **Test** on any individual card to test a single key)
+2. Enter one or more **API keys** (`Name + Key` cards, up to 50, with **Batch Import / Export** and delete confirmation; tap **Test** on any individual card to test a single key)
 3. Defaults usually need no change:
    - **Endpoint:**  
      `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`
    - **Model:** `gemini-4-live-translate` (or switch via preset chips to `gemini-3.5-live-translate-preview`)
-4. Tap **Test** on an individual key or **Save & test** at the bottom (probes via a free minimal-quota model and reports First-Token Latency / TTFT)
+   - **Test model:** `gemini-3.5-flash-lite` by default (high free-tier quota, customizable in Settings)
+4. Tap **Test** on an individual key or **Save & test** at the bottom (probes availability and reports First-Token Latency / TTFT)
 
 ### 3. Start subtitles
 

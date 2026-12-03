@@ -103,24 +103,70 @@ class SettingsViewModel(
 
     fun removeOrClearApiKeyField(rowId: Long) {
         val list = _keyRows.value
-        if (list.size <= 1) {
-            _keyRows.value = listOf(
+        val updated = if (list.size <= 1) {
+            listOf(
                 list.first().copy(
                     name = TextFieldValue(""),
                     key = TextFieldValue(""),
                     status = KeyRowTestStatus.Idle,
                 ),
             )
-            return
+        } else {
+            list.filterNot { it.id == rowId }
         }
-        _keyRows.value = list.filterNot { it.id == rowId }
+        _keyRows.value = updated
+        val cleaned = buildCleanedEntries(updated)
+        viewModelScope.launch(Dispatchers.IO) {
+            apiKeyStore.setEntries(cleaned)
+        }
+    }
+
+    fun currentCleanedEntries(): List<ApiKeyEntry> = buildCleanedEntries(_keyRows.value)
+
+    fun exportBatchText(asJson: Boolean): String {
+        val entries = currentCleanedEntries()
+        if (entries.isEmpty()) return ""
+        return if (asJson) {
+            ApiKeyStore.formatBatchJson(entries)
+        } else {
+            ApiKeyStore.formatBatchLines(entries)
+        }
+    }
+
+    fun importBatchKeys(raw: String, replaceAll: Boolean): Boolean {
+        val incoming = ApiKeyStore.parseBatchInput(raw)
+        if (incoming.isEmpty()) {
+            _testResult.value = "❌ ${AppStrings.get(R.string.settings_batch_import_empty)}"
+            return false
+        }
+        val merged = ApiKeyStore.mergeEntries(
+            existing = currentCleanedEntries(),
+            incoming = incoming,
+            replaceAll = replaceAll,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            apiKeyStore.setEntries(merged)
+        }
+        _keyRows.value = if (merged.isEmpty()) {
+            listOf(newDraftRow("", ""))
+        } else {
+            merged.map { newDraftRow(it.name, it.key) }
+        }
+        _testResult.value = "✅ ${AppStrings.get(R.string.settings_batch_import_ok, merged.size)}"
+        return true
+    }
+
+    fun notifyMessage(msg: String) {
+        _testResult.value = msg
     }
 
     private fun buildCleanedEntries(rows: List<ApiKeyDraftRow>): List<ApiKeyEntry> =
-        rows.mapNotNull { row ->
-            val k = row.key.text.trim()
-            if (k.isEmpty()) null else ApiKeyEntry(name = row.name.text.trim(), key = k)
-        }.take(ApiKeyStore.MAX_KEYS)
+        ApiKeyStore.cleanEntries(
+            rows.mapNotNull { row ->
+                val k = row.key.text.trim()
+                if (k.isEmpty()) null else ApiKeyEntry(name = row.name.text.trim(), key = k)
+            },
+        )
 
     fun saveApiKeys() {
         flushPendingSettingsNow()
@@ -137,15 +183,10 @@ class SettingsViewModel(
         _testResult.value = "✅ ${AppStrings.get(R.string.msg_key_saved)}"
     }
 
-    /** Immediate settings write (switches, discrete selections). */
     fun update(transform: (UserSettings) -> UserSettings) {
         viewModelScope.launch { settingsRepository.update(transform) }
     }
 
-    /**
-     * Coalesced settings write for high-frequency controls (Sliders, TextFields)
-     * so dragging or typing at 120Hz+ never floods DataStore disk I/O.
-     */
     fun updateDebounced(delayMs: Long = 120L, transform: (UserSettings) -> UserSettings) {
         val prev = pendingSettingsTransform
         pendingSettingsTransform = if (prev == null) {
@@ -175,16 +216,11 @@ class SettingsViewModel(
     fun resetSubtitleAppearance() {
         debounceSettingsJob?.cancel()
         pendingSettingsTransform = null
-        viewModelScope.launch { settingsRepository.update {
-            it.copy(
-                fontSizeSp = UserSettings.Defaults.FONT_SIZE_SP,
-                backgroundAlpha = UserSettings.Defaults.BACKGROUND_ALPHA,
-                bilingual = UserSettings.Defaults.BILINGUAL,
-            )
-        } }
+        viewModelScope.launch {
+            settingsRepository.resetSubtitleAppearance()
+        }
     }
 
-    /** Test a single API key row (works whether 1 key or multiple keys are configured). */
     fun testSingleKey(rowId: Long) {
         if (_testing.value) return
         viewModelScope.launch {
@@ -205,7 +241,6 @@ class SettingsViewModel(
                 return@launch
             }
 
-            // Persist valid entries so single-key testing also saves current configuration
             val validEntries = buildCleanedEntries(rows)
             if (validEntries.isNotEmpty()) {
                 withContext(Dispatchers.IO) { apiKeyStore.setEntries(validEntries) }
@@ -225,11 +260,13 @@ class SettingsViewModel(
             val s = settings.value
             val endpoint = s.endpoint.trim().ifBlank { UserSettings.Defaults.ENDPOINT }
             val modelId = s.modelId.trim().ifBlank { UserSettings.Defaults.MODEL_ID }
+            val testModelId = s.testModelId.trim().ifBlank { UserSettings.Defaults.TEST_MODEL_ID }
             val targetLang = SupportedLanguages.canonicalOrDefault(s.targetLanguageCode)
 
             val outcome = ApiKeyTester.testApiKey(
                 endpoint = endpoint,
                 apiKey = trimmedKey,
+                testModelId = testModelId,
                 fallbackLiveModelId = modelId,
                 targetLanguageCode = targetLang,
             )
@@ -261,7 +298,6 @@ class SettingsViewModel(
         }
     }
 
-    /** Save and test all configured API keys sequentially, reporting TTFT latency per key. */
     fun testConnection() {
         if (_testing.value) return
         viewModelScope.launch {
@@ -285,6 +321,7 @@ class SettingsViewModel(
             val s = settings.value
             val endpoint = s.endpoint.trim().ifBlank { UserSettings.Defaults.ENDPOINT }
             val modelId = s.modelId.trim().ifBlank { UserSettings.Defaults.MODEL_ID }
+            val testModelId = s.testModelId.trim().ifBlank { UserSettings.Defaults.TEST_MODEL_ID }
             val targetLang = SupportedLanguages.canonicalOrDefault(s.targetLanguageCode)
 
             val lines = mutableListOf<String>()
@@ -315,6 +352,7 @@ class SettingsViewModel(
                 val result = ApiKeyTester.testApiKey(
                     endpoint = endpoint,
                     apiKey = key,
+                    testModelId = testModelId,
                     fallbackLiveModelId = modelId,
                     targetLanguageCode = targetLang,
                 )

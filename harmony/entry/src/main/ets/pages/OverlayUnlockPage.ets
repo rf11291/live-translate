@@ -3,7 +3,9 @@ import { OverlayStorageKeys } from '../overlay/OverlaySharedState';
 
 /**
  * Circular touchable floating padlock window positioned pixel-for-pixel over
- * the locked subtitle overlay's lock button. One tap unlocks click-through mode.
+ * the locked subtitle overlay's lock button. After stillness it fades to 100%
+ * transparent (anti-burn-in); touching the region reveals it, and tapping
+ * while visible unlocks click-through mode.
  */
 @Entry
 @Component
@@ -17,30 +19,31 @@ struct OverlayUnlockPage {
     if (this.backdropAlpha > 0.005) {
       return `rgba(14, 17, 24, ${this.backdropAlpha.toFixed(3)})`;
     }
-    // Match SubtitleOverlayPage's unlocked circular lock button fill.
-    return 'rgba(255, 255, 255, 0.12)';
+    return 'rgba(255, 255, 255, 0.14)';
   }
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.lock_fill'))
-          .fontSize(14)
-          .fontColor(['rgba(255, 255, 255, 0.92)'])
+      if (!this.dimmed) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.lock_fill'))
+            .fontSize(14)
+            .fontColor(['rgba(255, 255, 255, 0.92)'])
+        }
+        .width(28)
+        .height(28)
+        .borderRadius(14)
+        .clip(true)
+        .backgroundColor(this.circleBackgroundColor())
+        .transition(TransitionEffect.OPACITY.animation({ duration: 180, curve: Curve.EaseOut }))
       }
-      .width(28)
-      .height(28)
-      .borderRadius(14)
-      .clip(true)
-      .backgroundColor(this.circleBackgroundColor())
-      .opacity(this.dimmed ? 0.55 : 1.0)
-      .animation({ duration: 240, curve: Curve.EaseOut })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Color.Transparent)
+    .backgroundColor('rgba(0, 0, 0, 0.0)')
+    .hitTestBehavior(HitTestMode.Default)
     .onClick(() => {
-      this.controller.requestUnlock();
+      this.controller.onUnlockBadgeTapped();
     })
   }
 }

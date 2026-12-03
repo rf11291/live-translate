@@ -186,15 +186,123 @@ class ApiKeyStore(context: Context) {
         private const val FILE_NAME_FALLBACK = "api_prefs_fallback"
         private const val KEY_API = "api_key"
         private const val KEY_API_LIST = "api_key_list"
-        const val MAX_KEYS = 10
+        const val MAX_KEYS = 50
 
         private val jsonFormat = Json { ignoreUnknownKeys = true }
 
-        internal fun cleanEntries(entries: List<ApiKeyEntry>): List<ApiKeyEntry> =
-            entries
-                .map { ApiKeyEntry(name = it.name.trim().take(40), key = it.key.trim()) }
-                .filter { it.key.isNotEmpty() }
-                .take(MAX_KEYS)
+        internal fun cleanEntries(entries: List<ApiKeyEntry>): List<ApiKeyEntry> {
+            val seen = LinkedHashMap<String, ApiKeyEntry>()
+            for (raw in entries) {
+                val k = raw.key.trim()
+                if (k.isEmpty()) continue
+                val n = raw.name.trim().take(40)
+                val existing = seen[k]
+                if (existing == null) {
+                    if (seen.size < MAX_KEYS) {
+                        seen[k] = ApiKeyEntry(name = n, key = k)
+                    }
+                } else if (existing.name.isEmpty() && n.isNotEmpty()) {
+                    seen[k] = ApiKeyEntry(name = n, key = k)
+                }
+            }
+            return seen.values.toList()
+        }
+
+        fun mergeEntries(
+            existing: List<ApiKeyEntry>,
+            incoming: List<ApiKeyEntry>,
+            replaceAll: Boolean,
+        ): List<ApiKeyEntry> {
+            if (replaceAll) return cleanEntries(incoming)
+            val merged = LinkedHashMap<String, ApiKeyEntry>()
+            for (e in cleanEntries(existing)) {
+                merged[e.key] = e
+            }
+            for (inc in cleanEntries(incoming)) {
+                val prev = merged[inc.key]
+                if (prev != null) {
+                    val nextName = inc.name.ifEmpty { prev.name }
+                    merged[inc.key] = ApiKeyEntry(name = nextName, key = inc.key)
+                } else if (merged.size < MAX_KEYS) {
+                    merged[inc.key] = inc
+                }
+            }
+            return merged.values.toList()
+        }
+
+        fun formatBatchLines(entries: List<ApiKeyEntry>): String =
+            cleanEntries(entries).joinToString("\n") { entry ->
+                if (entry.name.isNotBlank()) "${entry.name}: ${entry.key}" else entry.key
+            }
+
+        fun formatBatchJson(entries: List<ApiKeyEntry>): String =
+            serializeEntriesJson(entries)
+
+        /**
+         * Parses batch-imported API keys from either:
+         * - JSON array (`[{"name":"...","key":"..."}]` or `["AIza..."]`), or
+         * - Multi-line text (`Name: Key`, `Name,Key`, `Name=Key`, `Name\tKey`, `Key # Name`, or plain `Key` per line).
+         */
+        fun parseBatchInput(raw: String): List<ApiKeyEntry> {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            if (trimmed.startsWith("[")) {
+                val fromJson = parseEntriesJson(trimmed)
+                if (fromJson.isNotEmpty()) return cleanEntries(fromJson)
+            }
+            val parsed = mutableListOf<ApiKeyEntry>()
+            for (rawLine in trimmed.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
+                val entry = parseSingleBatchLine(line) ?: continue
+                if (entry.key.isNotEmpty()) {
+                    parsed += entry
+                }
+            }
+            return cleanEntries(parsed)
+        }
+
+        private fun parseSingleBatchLine(line: String): ApiKeyEntry? {
+            // Support inline trailing `# comment/name`
+            val hashIdx = line.indexOf(" #")
+            if (hashIdx > 0) {
+                val left = line.substring(0, hashIdx).trim().trim('"', '\'')
+                val right = line.substring(hashIdx + 2).trim().trim('"', '\'')
+                if (looksLikeApiKey(left)) {
+                    return ApiKeyEntry(name = right.take(40), key = left)
+                }
+            }
+
+            val delimiters = charArrayOf(':', '：', '=', ',', '，', '\t', '|')
+            val delimIdx = line.indexOfAny(delimiters)
+            if (delimIdx < 0) {
+                val cleanKey = line.trim().trim('"', '\'')
+                return if (cleanKey.isNotEmpty()) ApiKeyEntry(name = "", key = cleanKey) else null
+            }
+
+            val left = line.substring(0, delimIdx).trim().trim('"', '\'')
+            val right = line.substring(delimIdx + 1).trim().trim('"', '\'')
+            if (left.isEmpty() && right.isEmpty()) return null
+            if (right.isEmpty()) return ApiKeyEntry(name = "", key = left)
+            if (left.isEmpty()) return ApiKeyEntry(name = "", key = right)
+
+            val leftIsKey = looksLikeApiKey(left)
+            val rightIsKey = looksLikeApiKey(right)
+            return when {
+                rightIsKey && !leftIsKey -> ApiKeyEntry(name = left.take(40), key = right)
+                leftIsKey && !rightIsKey -> ApiKeyEntry(name = right.take(40), key = left)
+                else -> ApiKeyEntry(name = left.take(40), key = right)
+            }
+        }
+
+        private fun looksLikeApiKey(candidate: String): Boolean {
+            if (candidate.length < 16) return false
+            if (candidate.any { it.isWhitespace() }) return false
+            if (candidate.startsWith("AIza")) return true
+            return candidate.length >= 24 && candidate.all {
+                it.isLetterOrDigit() || it == '-' || it == '_' || it == '.'
+            }
+        }
 
         internal fun serializeEntriesJson(entries: List<ApiKeyEntry>): String {
             val cleaned = cleanEntries(entries)

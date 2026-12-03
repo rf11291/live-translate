@@ -2,6 +2,7 @@ package com.livetranslate.app.overlay
 
 import android.os.Build
 import android.view.WindowManager
+import com.livetranslate.app.data.UserSettings
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -238,5 +239,83 @@ class SubtitleOverlayControllerLockTest {
             screenHeight = 2400,
         )
         assertEquals(SubtitleOverlayController.UnlockWindowBounds(1016, 2348, 64, 52), bottomRight)
+    }
+
+    @Test
+    fun idleDividerAndPlaceholderDisappearCompletelyWhenIdle() {
+        assertEquals(0, SubtitleOverlayController.idleDividerAlpha(0f))
+        assertEquals(70, SubtitleOverlayController.idleDividerAlpha(1f))
+        assertEquals("…", SubtitleOverlayController.displayOutputText("", showPlaceholder = true))
+        assertEquals("", SubtitleOverlayController.displayOutputText("", showPlaceholder = false))
+        assertEquals("你好", SubtitleOverlayController.displayOutputText("你好", showPlaceholder = false))
+    }
+
+    @Test
+    fun orientationGeometryAdaptsBetweenPortraitAndLandscapeIndependently() {
+        val defaults = UserSettings()
+        assertFalse(SubtitleOverlayController.isLandscapeMetrics(1080, 2400))
+        assertTrue(SubtitleOverlayController.isLandscapeMetrics(2400, 1080))
+
+        // Default portrait: 360dp*2.5 = 900px centered in 1080px -> x = 90
+        val portrait = SubtitleOverlayController.resolveOrientationGeometry(
+            settings = defaults,
+            isLandscape = false,
+            screenW = 1080,
+            screenH = 2400,
+            density = 2.5f,
+        )
+        assertEquals(900, portrait.widthPx)
+        assertEquals(300, portrait.heightPx)
+        assertEquals(90, portrait.x)
+
+        // Rotate centered portrait -> unconfigured landscape (2400x1080):
+        // 520dp*2.5 = 1300px centered in 2400px -> x = 550, y stays in lower subtitle zone.
+        val rotatedLandscape = SubtitleOverlayController.resolveOrientationGeometry(
+            settings = defaults,
+            isLandscape = true,
+            screenW = 2400,
+            screenH = 1080,
+            density = 2.5f,
+            prevScreenW = 1080,
+            prevScreenH = 2400,
+            prevX = portrait.x,
+            prevY = portrait.y,
+            prevW = portrait.widthPx,
+            prevH = portrait.heightPx,
+        )
+        assertEquals(1300, rotatedLandscape.widthPx)
+        assertEquals(260, rotatedLandscape.heightPx)
+        assertEquals(550, rotatedLandscape.x)
+        assertTrue(rotatedLandscape.y in 550..(1080 - rotatedLandscape.heightPx))
+
+        // Saved portrait and landscape coordinates stay independent.
+        val customized = defaults.copy(
+            overlayX = 40,
+            overlayY = 300,
+            overlayWidthDp = 320,
+            overlayHeightDp = 110,
+            overlayLandscapeX = 420,
+            overlayLandscapeY = 680,
+            overlayLandscapeWidthDp = 560,
+            overlayLandscapeHeightDp = 100,
+        )
+        val customPortrait = SubtitleOverlayController.resolveOrientationGeometry(
+            settings = customized,
+            isLandscape = false,
+            screenW = 1080,
+            screenH = 2400,
+            density = 2.5f,
+        )
+        val customLandscape = SubtitleOverlayController.resolveOrientationGeometry(
+            settings = customized,
+            isLandscape = true,
+            screenW = 2400,
+            screenH = 1080,
+            density = 2.5f,
+        )
+        assertEquals(40, customPortrait.x)
+        assertEquals(300, customPortrait.y)
+        assertEquals(420, customLandscape.x)
+        assertEquals(680, customLandscape.y)
     }
 }

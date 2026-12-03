@@ -10,7 +10,13 @@ const TAG: string = 'FloatingSubtitleCtrl';
 const MAIN_OVERLAY_NAME: string = 'live_translate_subtitle_overlay';
 const UNLOCK_OVERLAY_NAME: string = 'live_translate_unlock_badge';
 
-export type GeometryChangeCallback = (x: number, y: number, widthVp: number, heightVp: number) => void;
+export type GeometryChangeCallback = (
+  isLandscape: boolean,
+  x: number,
+  y: number,
+  widthVp: number,
+  heightVp: number
+) => void;
 
 class ScreenMetrics {
   readonly widthPx: number;
@@ -42,12 +48,14 @@ class LockAnchorPx {
  */
 export class FloatingSubtitleController {
   private static readonly MIN_WIDTH_VP: number = 200;
-  private static readonly MIN_HEIGHT_VP: number = 84;
+  private static readonly MIN_HEIGHT_VP: number = 80;
   private static readonly EDGE_MARGIN_VP: number = 8;
-  private static readonly CONTROLS_AUTO_HIDE_MS: number = 4000;
-  private static readonly LOCK_IDLE_DIM_DELAY_MS: number = 2500;
+  private static readonly MAX_HEIGHT_RATIO: number = 0.58;
+  private static readonly CONTROLS_AUTO_HIDE_MS: number = 3500;
+  private static readonly LOCK_IDLE_HIDE_DELAY_MS: number = 3000;
+  private static readonly ORIENTATION_SETTLE_MS: number = 120;
   private static readonly LOCK_BTN_SIZE_VP: number = 28;
-  private static readonly LOCK_BTN_RADIUS_VP: number = 14;
+  private static readonly UNLOCK_TOUCH_SIZE_VP: number = 38;
   private static readonly PAD_H_VP: number = 12;
   private static readonly PAD_V_VP: number = 6;
   private static readonly BORDER_VP: number = 0.5;
@@ -68,13 +76,18 @@ export class FloatingSubtitleController {
   private settings: UserSettings = new UserSettings();
   private sameLanguageMode: boolean = false;
   private isLocked: boolean = false;
+  private unlockHidden: boolean = false;
   private controlsVisible: boolean = false;
   private backdropVisible: boolean = true;
+  private suppressNextTapToggle: boolean = false;
 
   private winX: number = 0;
   private winY: number = 0;
   private winW: number = 600;
   private winH: number = 240;
+  private lastScreenW: number = 0;
+  private lastScreenH: number = 0;
+  private lastIsLandscape: boolean | null = null;
   private dragStartX: number = 0;
   private dragStartY: number = 0;
   private resizeStartW: number = 0;
@@ -87,10 +100,16 @@ export class FloatingSubtitleController {
 
   private hideControlsTimer: number = -1;
   private dimUnlockTimer: number = -1;
+  private settleDisplayTimer: number = -1;
   private displayListenerRegistered: boolean = false;
 
   private readonly displayChangeCallback: (displayId: number) => void = (_displayId: number) => {
-    this.clampAndApply(true);
+    this.handleDisplayOrOrientationChange();
+    this.clearSettleDisplayTimer();
+    this.settleDisplayTimer = setTimeout(() => {
+      this.settleDisplayTimer = -1;
+      this.handleDisplayOrOrientationChange();
+    }, FloatingSubtitleController.ORIENTATION_SETTLE_MS);
   };
 
   static getInstance(): FloatingSubtitleController {
@@ -114,25 +133,22 @@ export class FloatingSubtitleController {
 
     if (this.subtitleWin !== null) {
       this.syncSettingsToStorage();
-      await this.clampAndApply(true);
+      await this.clampAndApply(false);
       await this.subtitleWin.showWindow();
       this.revealControlsTemporarily();
       return;
     }
 
     const metrics = this.getScreenMetrics();
-    const desiredW = Math.round(initial.overlayWidthVp * metrics.density);
-    const desiredH = Math.round(initial.overlayHeightVp * metrics.density);
-    this.winW = this.clampWidthPx(desiredW, metrics);
-    this.winH = this.clampHeightPx(desiredH, metrics);
-    this.winX = initial.overlayX < 0
-      ? Math.max(0, Math.round((metrics.widthPx - this.winW) / 2))
-      : this.clampRange(initial.overlayX, 0, Math.max(0, metrics.widthPx - this.winW));
-    this.winY = initial.overlayY < 0
-      ? this.clampRange(Math.round(metrics.heightPx * 0.72), 0, Math.max(0, metrics.heightPx - this.winH))
-      : this.clampRange(initial.overlayY, 0, Math.max(0, metrics.heightPx - this.winH));
+    const nowLandscape = this.isLandscapeMetrics(metrics);
+    this.lastScreenW = metrics.widthPx;
+    this.lastScreenH = metrics.heightPx;
+    this.lastIsLandscape = nowLandscape;
+    this.applyOrientationGeometry(metrics, nowLandscape, 0, 0, 0, 0, 0, 0);
 
     this.isLocked = false;
+    this.unlockHidden = false;
+    this.suppressNextTapToggle = false;
     this.sameLanguageMode = false;
     this.backdropVisible = true;
     AppStorage.setOrCreate<string>(OverlayStorageKeys.INPUT_TEXT, '');
@@ -164,12 +180,9 @@ export class FloatingSubtitleController {
       hilog.warn(DOMAIN, TAG, 'setWindowFocusable(false) failed: %{public}s', String(err));
     }
     await win.showWindow();
-    // Re-apply corner radius & shadow after showWindow() on devices that finalize
-    // float window surface bounds on first show.
     await this.applyFloatWindowChrome(win, 16, this.settings.backgroundAlpha >= 0.05);
 
     this.registerDisplayListener();
-    this.persistGeometry();
     this.revealControlsTemporarily();
     hilog.info(DOMAIN, TAG, 'Floating subtitle window shown %{public}dx%{public}d @ %{public}d,%{public}d',
       this.winW, this.winH, this.winX, this.winY);
@@ -199,7 +212,15 @@ export class FloatingSubtitleController {
 
   updateSettings(next: UserSettings): void {
     const prev = this.settings;
+    const metrics = this.getScreenMetrics();
+    const nowLandscape = this.isLandscapeMetrics(metrics);
+    const geometryReset = nowLandscape
+      ? ((next.overlayLandscapeX < 0 && prev.overlayLandscapeX >= 0) ||
+        (next.overlayLandscapeY < 0 && prev.overlayLandscapeY >= 0))
+      : ((next.overlayX < 0 && prev.overlayX >= 0) ||
+        (next.overlayY < 0 && prev.overlayY >= 0));
     const visualChanged =
+      geometryReset ||
       prev.backgroundAlpha !== next.backgroundAlpha ||
       prev.fontSizeFp !== next.fontSizeFp ||
       prev.bilingual !== next.bilingual ||
@@ -207,10 +228,13 @@ export class FloatingSubtitleController {
     this.settings = next.clone();
     this.syncSettingsToStorage();
     if (this.subtitleWin !== null) {
+      if (geometryReset) {
+        this.applyOrientationGeometry(metrics, nowLandscape, 0, 0, 0, 0, 0, 0);
+      }
       if (visualChanged) {
         if (this.isLocked) {
           this.setBackdropVisible(true);
-          this.scheduleDimUnlock();
+          this.revealUnlockBadgeTemporarily();
         } else {
           this.revealControlsTemporarily();
         }
@@ -246,7 +270,10 @@ export class FloatingSubtitleController {
     this.unregisterDisplayListener();
     this.controlsVisible = false;
     this.isLocked = false;
+    this.unlockHidden = false;
+    this.suppressNextTapToggle = false;
     this.sameLanguageMode = false;
+    this.lastIsLandscape = null;
     this.lockOffsetFromRightCenterPx = -1;
     this.lockOffsetFromTopCenterPx = -1;
     this.lockSizePx = -1;
@@ -273,8 +300,31 @@ export class FloatingSubtitleController {
 
   // ---- Interactions triggered from SubtitleOverlayPage & OverlayUnlockPage ----
 
+  onOverlayTouch(type: TouchType): void {
+    if (this.isLocked || this.subtitleWin === null) {
+      return;
+    }
+    if (type === TouchType.Down) {
+      if (!this.controlsVisible) {
+        this.suppressNextTapToggle = true;
+        this.revealControlsTemporarily();
+      } else {
+        this.suppressNextTapToggle = false;
+        this.clearHideControlsTimer();
+      }
+    } else if (type === TouchType.Up || type === TouchType.Cancel) {
+      if (this.controlsVisible) {
+        this.scheduleControlsHide();
+      }
+    }
+  }
+
   onCaptionTapped(): void {
     if (this.isLocked || this.subtitleWin === null) {
+      return;
+    }
+    if (this.suppressNextTapToggle) {
+      this.suppressNextTapToggle = false;
       return;
     }
     if (this.controlsVisible) {
@@ -341,7 +391,10 @@ export class FloatingSubtitleController {
     const minH = Math.round(FloatingSubtitleController.MIN_HEIGHT_VP * metrics.density);
     const marginPx = Math.round(FloatingSubtitleController.EDGE_MARGIN_VP * metrics.density);
     const maxW = Math.max(minW, metrics.widthPx - this.winX - marginPx);
-    const maxH = Math.max(minH, Math.min(Math.round(metrics.heightPx * 0.5), metrics.heightPx - this.winY - marginPx));
+    const maxH = Math.max(
+      minH,
+      Math.min(Math.round(metrics.heightPx * FloatingSubtitleController.MAX_HEIGHT_RATIO), metrics.heightPx - this.winY - marginPx)
+    );
 
     const nextW = this.clampRange(this.resizeStartW + dwPx, minW, maxW);
     const nextH = this.clampRange(this.resizeStartH + dhPx, minH, maxH);
@@ -379,11 +432,23 @@ export class FloatingSubtitleController {
       return;
     }
     this.isLocked = true;
+    this.unlockHidden = false;
     this.clearHideControlsTimer();
     this.setControlsVisible(false);
     AppStorage.setOrCreate<boolean>(OverlayStorageKeys.LOCKED, true);
     AppStorage.setOrCreate<boolean>(OverlayStorageKeys.UNLOCK_DIMMED, false);
-    this.scheduleDimUnlock();
+    this.scheduleHideUnlock();
+  }
+
+  onUnlockBadgeTapped(): void {
+    if (!this.isLocked) {
+      return;
+    }
+    if (this.unlockHidden) {
+      this.revealUnlockBadgeTemporarily();
+    } else {
+      this.requestUnlock();
+    }
   }
 
   async requestUnlock(): Promise<void> {
@@ -391,6 +456,7 @@ export class FloatingSubtitleController {
       return;
     }
     this.isLocked = false;
+    this.unlockHidden = false;
     this.clearDimUnlockTimer();
     await this.removeUnlockWindow();
     AppStorage.setOrCreate<boolean>(OverlayStorageKeys.LOCKED, false);
@@ -442,15 +508,29 @@ export class FloatingSubtitleController {
     }, FloatingSubtitleController.CONTROLS_AUTO_HIDE_MS);
   }
 
-  private scheduleDimUnlock(): void {
+  private revealUnlockBadgeTemporarily(): void {
+    if (!this.isLocked) {
+      return;
+    }
+    this.unlockHidden = false;
+    AppStorage.setOrCreate<boolean>(OverlayStorageKeys.UNLOCK_DIMMED, false);
+    AppStorage.setOrCreate<number>(
+      OverlayStorageKeys.UNLOCK_BACKDROP_ALPHA,
+      this.computeUnlockBackdropAlpha(this.backdropVisible ? this.settings.backgroundAlpha : 0)
+    );
+    this.scheduleHideUnlock();
+  }
+
+  private scheduleHideUnlock(): void {
     this.clearDimUnlockTimer();
     this.dimUnlockTimer = setTimeout(() => {
       this.dimUnlockTimer = -1;
       if (this.isLocked) {
+        this.unlockHidden = true;
         AppStorage.setOrCreate<boolean>(OverlayStorageKeys.UNLOCK_DIMMED, true);
         this.setBackdropVisible(false);
       }
-    }, FloatingSubtitleController.LOCK_IDLE_DIM_DELAY_MS);
+    }, FloatingSubtitleController.LOCK_IDLE_HIDE_DELAY_MS);
   }
 
   private setControlsVisible(visible: boolean): void {
@@ -503,7 +583,10 @@ export class FloatingSubtitleController {
     await this.removeUnlockWindow();
     const metrics = this.getScreenMetrics();
     const anchor = this.resolveLockAnchor(metrics);
-    const badgeSize = anchor.sizePx;
+    const touchSize = Math.max(
+      anchor.sizePx,
+      Math.round(FloatingSubtitleController.UNLOCK_TOUCH_SIZE_VP * metrics.density)
+    );
 
     try {
       const cfg: window.Configuration = {
@@ -513,15 +596,14 @@ export class FloatingSubtitleController {
       };
       const win = await window.createWindow(cfg);
       this.unlockWin = win;
-      await win.resize(badgeSize, badgeSize);
-      const actualRect = this.readWindowSize(win, badgeSize, badgeSize);
+      await win.resize(touchSize, touchSize);
+      const actualRect = this.readWindowSize(win, touchSize, touchSize);
       this.unlockActualW = actualRect[0];
       this.unlockActualH = actualRect[1];
       const pos = this.centerUnlockWindow(metrics, anchor.centerX, anchor.centerY, this.unlockActualW, this.unlockActualH);
       await win.moveWindowTo(pos[0], pos[1]);
       await win.setUIContent('pages/OverlayUnlockPage');
-      const cornerVp = this.unlockCornerRadiusVp(metrics, this.unlockActualW, this.unlockActualH);
-      await this.applyFloatWindowChrome(win, cornerVp, false);
+      await this.applyFloatWindowChrome(win, 0, false);
       try {
         await win.setWindowFocusable(false);
       } catch (_err) {
@@ -534,8 +616,7 @@ export class FloatingSubtitleController {
         const adjusted = this.centerUnlockWindow(metrics, anchor.centerX, anchor.centerY, this.unlockActualW, this.unlockActualH);
         await win.moveWindowTo(adjusted[0], adjusted[1]);
       }
-      const postCornerVp = this.unlockCornerRadiusVp(metrics, this.unlockActualW, this.unlockActualH);
-      await this.applyFloatWindowChrome(win, postCornerVp, false);
+      await this.applyFloatWindowChrome(win, 0, false);
       return true;
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'createUnlockWindow failed: %{public}s', String(err));
@@ -566,17 +647,6 @@ export class FloatingSubtitleController {
     } catch (_err) {
     }
     return [fallbackW, fallbackH];
-  }
-
-  private unlockCornerRadiusVp(metrics: ScreenMetrics, actualW: number, actualH: number): number {
-    // Only apply circular window corner radius when the surface closely matches
-    // the 28vp circular badge; if a desktop WM clamps to a larger minimum size,
-    // leave the transparent surface unclipped and let OverlayUnlockPage draw the circle.
-    if (Math.abs(actualW - actualH) <= 2) {
-      const radiusVp = Math.min(actualW, actualH) / (2 * Math.max(0.5, metrics.density));
-      return Math.max(FloatingSubtitleController.LOCK_BTN_RADIUS_VP, radiusVp);
-    }
-    return 0;
   }
 
   private syncSubtitleWinRect(): void {
@@ -659,12 +729,122 @@ export class FloatingSubtitleController {
     return [x, y];
   }
 
+  private isLandscapeMetrics(metrics: ScreenMetrics): boolean {
+    return metrics.widthPx > metrics.heightPx;
+  }
+
+  private applyOrientationGeometry(
+    metrics: ScreenMetrics,
+    isLandscape: boolean,
+    prevScreenW: number,
+    prevScreenH: number,
+    prevX: number,
+    prevY: number,
+    prevW: number,
+    prevH: number
+  ): void {
+    const savedX = isLandscape ? this.settings.overlayLandscapeX : this.settings.overlayX;
+    const savedY = isLandscape ? this.settings.overlayLandscapeY : this.settings.overlayY;
+    const savedWidthVp = isLandscape ? this.settings.overlayLandscapeWidthVp : this.settings.overlayWidthVp;
+    const savedHeightVp = isLandscape ? this.settings.overlayLandscapeHeightVp : this.settings.overlayHeightVp;
+
+    const widthPx = this.clampWidthPx(Math.round(savedWidthVp * metrics.density), metrics);
+    const heightPx = this.clampHeightPx(Math.round(savedHeightVp * metrics.density), metrics);
+    const maxX = Math.max(0, metrics.widthPx - widthPx);
+    const maxY = Math.max(0, metrics.heightPx - heightPx);
+
+    this.winW = widthPx;
+    this.winH = heightPx;
+
+    if (savedX >= 0 && savedY >= 0) {
+      this.winX = this.clampRange(savedX, 0, maxX);
+      this.winY = this.clampRange(savedY, 0, maxY);
+      return;
+    }
+
+    if (prevScreenW > 0 && prevScreenH > 0 && prevW > 0 && prevH > 0) {
+      const prevCenterRatioX = (prevX + prevW * 0.5) / prevScreenW;
+      const rawX = Math.abs(prevCenterRatioX - 0.5) <= 0.08
+        ? Math.round((metrics.widthPx - widthPx) / 2)
+        : Math.round(Math.max(0, Math.min(1, prevX / Math.max(1, prevScreenW - prevW))) * maxX);
+      const yRatio = Math.max(0, Math.min(1, prevY / Math.max(1, prevScreenH - prevH)));
+      this.winX = this.clampRange(rawX, 0, maxX);
+      this.winY = this.clampRange(Math.round(yRatio * maxY), 0, maxY);
+      return;
+    }
+
+    const defaultYRatio = isLandscape ? 0.76 : 0.72;
+    this.winX = this.clampRange(Math.round((metrics.widthPx - widthPx) / 2), 0, maxX);
+    this.winY = this.clampRange(Math.round(metrics.heightPx * defaultYRatio), 0, maxY);
+  }
+
+  private async handleDisplayOrOrientationChange(): Promise<void> {
+    const win = this.subtitleWin;
+    if (win === null) {
+      return;
+    }
+    const metrics = this.getScreenMetrics();
+    if (metrics.widthPx <= 0 || metrics.heightPx <= 0) {
+      return;
+    }
+    const nowLandscape = this.isLandscapeMetrics(metrics);
+    const orientationFlipped = this.lastIsLandscape !== null && nowLandscape !== this.lastIsLandscape;
+    const screenChanged = metrics.widthPx !== this.lastScreenW || metrics.heightPx !== this.lastScreenH;
+    if (!orientationFlipped && !screenChanged) {
+      return;
+    }
+
+    const prevScreenW = this.lastScreenW;
+    const prevScreenH = this.lastScreenH;
+    const prevX = this.winX;
+    const prevY = this.winY;
+    const prevW = this.winW;
+    const prevH = this.winH;
+
+    this.lastScreenW = metrics.widthPx;
+    this.lastScreenH = metrics.heightPx;
+    this.lastIsLandscape = nowLandscape;
+
+    if (orientationFlipped) {
+      this.applyOrientationGeometry(metrics, nowLandscape, prevScreenW, prevScreenH, prevX, prevY, prevW, prevH);
+    } else {
+      this.winW = this.clampWidthPx(this.winW, metrics);
+      this.winH = this.clampHeightPx(this.winH, metrics);
+      this.winX = this.clampRange(this.winX, 0, Math.max(0, metrics.widthPx - this.winW));
+      this.winY = this.clampRange(this.winY, 0, Math.max(0, metrics.heightPx - this.winH));
+    }
+
+    try {
+      await win.resize(this.winW, this.winH);
+      await win.moveWindowTo(this.winX, this.winY);
+    } catch (_err) {
+    }
+
+    if (this.isLocked && this.unlockWin !== null) {
+      const anchor = this.computeFallbackLockAnchor(metrics);
+      const unlockW = this.unlockActualW > 0 ? this.unlockActualW : anchor.sizePx;
+      const unlockH = this.unlockActualH > 0 ? this.unlockActualH : anchor.sizePx;
+      const pos = this.centerUnlockWindow(metrics, anchor.centerX, anchor.centerY, unlockW, unlockH);
+      this.unlockWin.moveWindowTo(pos[0], pos[1]).catch((_err: Error) => {
+      });
+    }
+  }
+
   private async clampAndApply(persist: boolean): Promise<void> {
     const win = this.subtitleWin;
     if (win === null) {
       return;
     }
     const metrics = this.getScreenMetrics();
+    const nowLandscape = this.isLandscapeMetrics(metrics);
+    if (this.lastIsLandscape !== null && nowLandscape !== this.lastIsLandscape) {
+      await this.handleDisplayOrOrientationChange();
+      return;
+    }
+    this.lastScreenW = metrics.widthPx;
+    this.lastScreenH = metrics.heightPx;
+    this.lastIsLandscape = nowLandscape;
+
     const nextW = this.clampWidthPx(this.winW, metrics);
     const nextH = this.clampHeightPx(this.winH, metrics);
     const nextX = this.clampRange(this.winX, 0, Math.max(0, metrics.widthPx - nextW));
@@ -696,14 +876,25 @@ export class FloatingSubtitleController {
   }
 
   private persistGeometry(): void {
-    if (this.onGeometryChanged === null) {
-      return;
-    }
     const metrics = this.getScreenMetrics();
+    const nowLandscape = this.isLandscapeMetrics(metrics);
     const d = Math.max(0.5, metrics.density);
     const widthVp = Math.max(1, Math.round(this.winW / d));
     const heightVp = Math.max(1, Math.round(this.winH / d));
-    this.onGeometryChanged(this.winX, this.winY, widthVp, heightVp);
+    if (nowLandscape) {
+      this.settings.overlayLandscapeX = this.winX;
+      this.settings.overlayLandscapeY = this.winY;
+      this.settings.overlayLandscapeWidthVp = widthVp;
+      this.settings.overlayLandscapeHeightVp = heightVp;
+    } else {
+      this.settings.overlayX = this.winX;
+      this.settings.overlayY = this.winY;
+      this.settings.overlayWidthVp = widthVp;
+      this.settings.overlayHeightVp = heightVp;
+    }
+    if (this.onGeometryChanged !== null) {
+      this.onGeometryChanged(nowLandscape, this.winX, this.winY, widthVp, heightVp);
+    }
   }
 
   private getScreenMetrics(): ScreenMetrics {
@@ -719,14 +910,17 @@ export class FloatingSubtitleController {
   private clampWidthPx(widthPx: number, metrics: ScreenMetrics): number {
     const minW = Math.min(Math.round(FloatingSubtitleController.MIN_WIDTH_VP * metrics.density), metrics.widthPx);
     const margin = Math.round(FloatingSubtitleController.EDGE_MARGIN_VP * metrics.density);
-    const maxW = Math.max(minW, metrics.widthPx - margin);
+    const maxW = Math.max(minW, metrics.widthPx - margin * 2);
     return this.clampRange(widthPx, minW, maxW);
   }
 
   private clampHeightPx(heightPx: number, metrics: ScreenMetrics): number {
     const minH = Math.min(Math.round(FloatingSubtitleController.MIN_HEIGHT_VP * metrics.density), metrics.heightPx);
     const margin = Math.round(FloatingSubtitleController.EDGE_MARGIN_VP * metrics.density);
-    const maxH = Math.max(minH, Math.min(Math.round(metrics.heightPx * 0.5), metrics.heightPx - margin));
+    const maxH = Math.max(
+      minH,
+      Math.min(Math.round(metrics.heightPx * FloatingSubtitleController.MAX_HEIGHT_RATIO), metrics.heightPx - margin * 2)
+    );
     return this.clampRange(heightPx, minH, maxH);
   }
 
@@ -787,8 +981,16 @@ export class FloatingSubtitleController {
     }
   }
 
+  private clearSettleDisplayTimer(): void {
+    if (this.settleDisplayTimer !== -1) {
+      clearTimeout(this.settleDisplayTimer);
+      this.settleDisplayTimer = -1;
+    }
+  }
+
   private clearTimers(): void {
     this.clearHideControlsTimer();
     this.clearDimUnlockTimer();
+    this.clearSettleDisplayTimer();
   }
 }

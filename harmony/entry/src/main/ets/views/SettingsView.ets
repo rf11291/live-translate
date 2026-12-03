@@ -1,4 +1,5 @@
 import { common, Want } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { LengthMetrics, SubHeader } from '@kit.ArkUI';
 import {
   HdsNavigation,
@@ -17,6 +18,12 @@ enum RowTestState {
   TESTING = 1,
   SUCCESS = 2,
   FAILURE = 3
+}
+
+enum BatchPanelMode {
+  NONE = 0,
+  IMPORT = 1,
+  EXPORT = 2
 }
 
 class KeyDraftItem {
@@ -62,7 +69,7 @@ class KeyDraftItem {
 @Component
 export struct SettingsView {
   @Prop @Watch('onExternalSettingsChanged') settings: UserSettings = new UserSettings();
-  @Prop appVersion: string = '0.4.6';
+  @Prop appVersion: string = '0.4.7';
   @Prop widthBreakpoint: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
   @Prop bottomClearanceVp: number = 108;
 
@@ -71,6 +78,7 @@ export struct SettingsView {
 
   @State private endpointText: string = UserSettingsDefaults.ENDPOINT;
   @State private modelText: string = UserSettingsDefaults.MODEL_ID;
+  @State private testModelText: string = UserSettingsDefaults.TEST_MODEL_ID;
   @State private localFontSizeFp: number = UserSettingsDefaults.FONT_SIZE_FP;
   @State private localBgAlphaPct: number = Math.round(UserSettingsDefaults.BACKGROUND_ALPHA * 100);
   @State private localVoiceVolumePct: number = Math.round(UserSettingsDefaults.TRANSLATED_VOLUME * 100);
@@ -79,6 +87,10 @@ export struct SettingsView {
   @State private testing: boolean = false;
   @State private testResult: string = '';
   @State private keyRevision: number = 0;
+
+  @State private batchMode: BatchPanelMode = BatchPanelMode.NONE;
+  @State private batchImportText: string = '';
+  @State private batchExportJson: boolean = false;
 
   private readonly scroller: Scroller = new Scroller();
   private readonly apiKeyStore: ApiKeyStore = ApiKeyStore.getInstance();
@@ -123,6 +135,7 @@ export struct SettingsView {
   private syncLocalFromSettings(): void {
     this.endpointText = this.settings.endpoint;
     this.modelText = this.settings.modelId;
+    this.testModelText = this.settings.testModelId;
     this.localFontSizeFp = Math.round(this.settings.fontSizeFp);
     this.localBgAlphaPct = Math.round(this.settings.backgroundAlpha * 100);
     this.localVoiceVolumePct = Math.round(this.settings.translatedVolume * 100);
@@ -136,12 +149,14 @@ export struct SettingsView {
       this.settingsDebounceTimer = -1;
       const endpoint = this.endpointText.trim();
       const model = this.modelText.trim();
+      const testModel = this.testModelText.trim();
       const fontFp = this.localFontSizeFp;
       const bgAlpha = this.localBgAlphaPct / 100;
       const vol = this.localVoiceVolumePct / 100;
       this.onUpdateSettings((draft: UserSettings) => {
         draft.endpoint = endpoint;
         draft.modelId = model;
+        draft.testModelId = testModel;
         draft.fontSizeFp = fontFp;
         draft.backgroundAlpha = bgAlpha;
         draft.translatedVolume = vol;
@@ -155,12 +170,14 @@ export struct SettingsView {
       this.settingsDebounceTimer = -1;
       const endpoint = this.endpointText.trim();
       const model = this.modelText.trim();
+      const testModel = this.testModelText.trim();
       const fontFp = this.localFontSizeFp;
       const bgAlpha = this.localBgAlphaPct / 100;
       const vol = this.localVoiceVolumePct / 100;
       this.onUpdateSettings((draft: UserSettings) => {
         draft.endpoint = endpoint;
         draft.modelId = model;
+        draft.testModelId = testModel;
         draft.fontSizeFp = fontFp;
         draft.backgroundAlpha = bgAlpha;
         draft.translatedVolume = vol;
@@ -193,10 +210,45 @@ export struct SettingsView {
     this.keyItems = copy;
   }
 
+  private confirmRemoveOrClearKeyField(rowId: number, idx: number): void {
+    const isClearOnly = this.keyItems.length <= 1;
+    let label = AppStrings.format('settings_api_key_n', idx + 1);
+    for (let i = 0; i < this.keyItems.length; i++) {
+      if (this.keyItems[i].id === rowId && this.keyItems[i].name.trim().length > 0) {
+        label = this.keyItems[i].name.trim();
+        break;
+      }
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: AppStrings.get(isClearOnly ? 'settings_clear_confirm_title' : 'settings_delete_confirm_title'),
+        message: AppStrings.format(
+          isClearOnly ? 'settings_clear_confirm_body' : 'settings_delete_confirm_body',
+          label
+        ),
+        autoCancel: true,
+        primaryButton: {
+          value: AppStrings.get('settings_confirm_cancel'),
+          action: () => {}
+        },
+        secondaryButton: {
+          value: AppStrings.get(isClearOnly ? 'settings_clear_key' : 'settings_confirm_delete'),
+          fontColor: $r('sys.color.warning'),
+          action: () => {
+            this.removeOrClearKeyField(rowId);
+          }
+        }
+      });
+    } catch (_err) {
+      this.removeOrClearKeyField(rowId);
+    }
+  }
+
   private removeOrClearKeyField(rowId: number): void {
     if (this.keyItems.length <= 1) {
       const first = this.keyItems.length === 1 ? this.keyItems[0].id : this.nextKeyId++;
       this.keyItems = [new KeyDraftItem(first, '', '')];
+      this.apiKeyStore.setEntries([]);
       this.keyRevision++;
       return;
     }
@@ -207,6 +259,7 @@ export struct SettingsView {
       }
     }
     this.keyItems = copy;
+    this.apiKeyStore.setEntries(this.collectCleanedEntries());
   }
 
   private updateKeyName(rowId: number, name: string): void {
@@ -253,24 +306,105 @@ export struct SettingsView {
   }
 
   private collectCleanedEntries(): Array<ApiKeyEntry> {
-    const out: Array<ApiKeyEntry> = [];
-    for (let i = 0; i < this.keyItems.length && out.length < ApiKeyStore.MAX_KEYS; i++) {
+    const raw: Array<ApiKeyEntry> = [];
+    for (let i = 0; i < this.keyItems.length; i++) {
       const k = this.keyItems[i].value.trim();
       if (k.length > 0) {
-        out.push(new ApiKeyEntry(this.keyItems[i].name, k));
+        raw.push(new ApiKeyEntry(this.keyItems[i].name, k));
       }
     }
-    return out;
+    return ApiKeyStore.cleanEntries(raw);
   }
 
   private filledKeyCount(): number {
-    let count = 0;
-    for (let i = 0; i < this.keyItems.length; i++) {
-      if (this.keyItems[i].value.trim().length > 0) {
-        count++;
+    return this.collectCleanedEntries().length;
+  }
+
+  private applyBatchImport(replaceAll: boolean): void {
+    const incoming = ApiKeyStore.parseBatchInput(this.batchImportText);
+    if (incoming.length === 0) {
+      this.setTestResult(`❌ ${AppStrings.get('settings_batch_import_empty')}`);
+      return;
+    }
+    const merged = ApiKeyStore.mergeEntries(this.collectCleanedEntries(), incoming, replaceAll);
+    this.apiKeyStore.setEntries(merged);
+    const rebuilt: Array<KeyDraftItem> = [];
+    if (merged.length === 0) {
+      rebuilt.push(new KeyDraftItem(this.nextKeyId++, '', ''));
+    } else {
+      for (let i = 0; i < merged.length; i++) {
+        rebuilt.push(new KeyDraftItem(this.nextKeyId++, merged[i].name, merged[i].key));
       }
     }
-    return count;
+    this.keyItems = rebuilt;
+    this.keyRevision++;
+    this.batchImportText = '';
+    this.batchMode = BatchPanelMode.NONE;
+    const msg = AppStrings.format('settings_batch_import_ok', merged.length);
+    this.setTestResult(`✅ ${msg}`);
+    this.showToast(msg);
+  }
+
+  private confirmReplaceBatchImport(): void {
+    const incoming = ApiKeyStore.parseBatchInput(this.batchImportText);
+    if (incoming.length === 0) {
+      this.setTestResult(`❌ ${AppStrings.get('settings_batch_import_empty')}`);
+      return;
+    }
+    const existingCount = this.filledKeyCount();
+    if (existingCount === 0) {
+      this.applyBatchImport(true);
+      return;
+    }
+    try {
+      this.getUIContext().showAlertDialog({
+        title: AppStrings.get('settings_batch_replace_confirm_title'),
+        message: AppStrings.format('settings_batch_replace_confirm_body', existingCount, incoming.length),
+        autoCancel: true,
+        primaryButton: {
+          value: AppStrings.get('settings_confirm_cancel'),
+          action: () => {}
+        },
+        secondaryButton: {
+          value: AppStrings.get('settings_batch_confirm_replace'),
+          fontColor: $r('sys.color.warning'),
+          action: () => {
+            this.applyBatchImport(true);
+          }
+        }
+      });
+    } catch (_err) {
+      this.applyBatchImport(true);
+    }
+  }
+
+  private currentExportString(): string {
+    const entries = this.collectCleanedEntries();
+    if (entries.length === 0) {
+      return '';
+    }
+    return this.batchExportJson
+      ? ApiKeyStore.formatBatchJson(entries)
+      : ApiKeyStore.formatBatchLines(entries);
+  }
+
+  private copyExportToClipboard(): void {
+    const entries = this.collectCleanedEntries();
+    if (entries.length === 0) {
+      this.setTestResult(`❌ ${AppStrings.get('settings_batch_export_empty')}`);
+      return;
+    }
+    const content = this.currentExportString();
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, content);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        const msg = AppStrings.format('settings_batch_copied', entries.length);
+        this.setTestResult(msg);
+        this.showToast(msg);
+        this.batchMode = BatchPanelMode.NONE;
+      }).catch(() => {});
+    } catch (_err) {
+    }
   }
 
   private saveKeysOnly(): void {
@@ -352,9 +486,12 @@ export struct SettingsView {
     const modelId = this.modelText.trim().length > 0
       ? this.modelText.trim()
       : UserSettingsDefaults.MODEL_ID;
+    const testModelId = this.testModelText.trim().length > 0
+      ? this.testModelText.trim()
+      : UserSettingsDefaults.TEST_MODEL_ID;
     const targetLang = SupportedLanguages.canonicalOrDefault(this.settings.targetLanguageCode);
 
-    const outcome = await ApiKeyTester.testApiKey(endpoint, trimmedKey, modelId, targetLang);
+    const outcome = await ApiKeyTester.testApiKey(endpoint, trimmedKey, testModelId, modelId, targetLang);
     if (outcome.ok) {
       this.setRowState(rowId, RowTestState.SUCCESS, outcome.firstTokenLatencyMs, outcome.modelUsed, '');
       this.setTestResult(
@@ -395,6 +532,9 @@ export struct SettingsView {
     const modelId = this.modelText.trim().length > 0
       ? this.modelText.trim()
       : UserSettingsDefaults.MODEL_ID;
+    const testModelId = this.testModelText.trim().length > 0
+      ? this.testModelText.trim()
+      : UserSettingsDefaults.TEST_MODEL_ID;
     const targetLang = SupportedLanguages.canonicalOrDefault(this.settings.targetLanguageCode);
 
     const lines: Array<string> = [];
@@ -419,7 +559,7 @@ export struct SettingsView {
         continue;
       }
 
-      const result = await ApiKeyTester.testApiKey(endpoint, key, modelId, targetLang);
+      const result = await ApiKeyTester.testApiKey(endpoint, key, testModelId, modelId, targetLang);
       if (result.ok) {
         okCount++;
         totalLatency += result.firstTokenLatencyMs;
@@ -499,10 +639,22 @@ export struct SettingsView {
     return trimmed.startsWith('models/') ? trimmed.substring('models/'.length) : trimmed;
   }
 
+  private normalizedTestModelId(): string {
+    const trimmed = this.testModelText.trim();
+    return trimmed.startsWith('models/') ? trimmed.substring('models/'.length) : trimmed;
+  }
+
   private selectPresetModel(preset: string): void {
     this.modelText = preset;
     this.onUpdateSettings((draft: UserSettings) => {
       draft.modelId = preset;
+    });
+  }
+
+  private selectPresetTestModel(preset: string): void {
+    this.testModelText = preset;
+    this.onUpdateSettings((draft: UserSettings) => {
+      draft.testModelId = preset;
     });
   }
 
@@ -565,6 +717,7 @@ export struct SettingsView {
               .width('100%')
               .alignItems(HorizontalAlign.Start)
 
+              // ---- Live Translate Model ID ----
               Column({ space: 8 }) {
                 Text($r('app.string.settings_model_id'))
                   .fontSize($r('sys.float.Body_S'))
@@ -640,7 +793,98 @@ export struct SettingsView {
               .width('100%')
               .alignItems(HorizontalAlign.Start)
 
-              Row({ space: 8 }) {
+              // ---- Custom Connection Test Model ID ----
+              Column({ space: 8 }) {
+                Text($r('app.string.settings_test_model_id'))
+                  .fontSize($r('sys.float.Body_S'))
+                  .fontColor($r('sys.color.font_secondary'))
+                TextInput({ text: this.testModelText, placeholder: UserSettingsDefaults.TEST_MODEL_ID })
+                  .width('100%')
+                  .height(42)
+                  .borderRadius($r('sys.float.corner_radius_level8'))
+                  .backgroundColor($r('sys.color.comp_background_tertiary'))
+                  .fontSize($r('sys.float.Body_M'))
+                  .onChange((val: string) => {
+                    this.testModelText = val;
+                    this.scheduleDebouncedSettingsSync(200);
+                  })
+
+                Row({ space: 6 }) {
+                  Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                    Text($r('app.string.settings_test_model_flash_lite_badge'))
+                      .fontSize($r('sys.float.Caption_M'))
+                      .fontColor(
+                        this.normalizedTestModelId() === UserSettingsDefaults.TEST_MODEL_ID ||
+                          this.normalizedTestModelId().length === 0
+                          ? $r('sys.color.font_on_primary')
+                          : $r('sys.color.brand')
+                      )
+                      .maxLines(1)
+                  }
+                  .layoutWeight(1.3)
+                  .height(30)
+                  .buttonStyle(
+                    this.normalizedTestModelId() === UserSettingsDefaults.TEST_MODEL_ID ||
+                      this.normalizedTestModelId().length === 0
+                      ? ButtonStyleMode.EMPHASIZED
+                      : ButtonStyleMode.NORMAL
+                  )
+                  .controlSize(ControlSize.SMALL)
+                  .onClick(() => {
+                    this.selectPresetTestModel(UserSettingsDefaults.TEST_MODEL_ID);
+                  })
+
+                  Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                    Text($r('app.string.settings_test_model_hydrogen_badge'))
+                      .fontSize($r('sys.float.Caption_M'))
+                      .fontColor(
+                        this.normalizedTestModelId() === 'gemini-4-hydrogen'
+                          ? $r('sys.color.font_on_primary')
+                          : $r('sys.color.brand')
+                      )
+                      .maxLines(1)
+                  }
+                  .layoutWeight(0.85)
+                  .height(30)
+                  .buttonStyle(
+                    this.normalizedTestModelId() === 'gemini-4-hydrogen'
+                      ? ButtonStyleMode.EMPHASIZED
+                      : ButtonStyleMode.NORMAL
+                  )
+                  .controlSize(ControlSize.SMALL)
+                  .onClick(() => {
+                    this.selectPresetTestModel('gemini-4-hydrogen');
+                  })
+
+                  Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                    Text($r('app.string.settings_test_model_38_flash_badge'))
+                      .fontSize($r('sys.float.Caption_M'))
+                      .fontColor(
+                        this.normalizedTestModelId() === 'gemini-3.8-flash'
+                          ? $r('sys.color.font_on_primary')
+                          : $r('sys.color.brand')
+                      )
+                      .maxLines(1)
+                  }
+                  .layoutWeight(0.85)
+                  .height(30)
+                  .buttonStyle(
+                    this.normalizedTestModelId() === 'gemini-3.8-flash'
+                      ? ButtonStyleMode.EMPHASIZED
+                      : ButtonStyleMode.NORMAL
+                  )
+                  .controlSize(ControlSize.SMALL)
+                  .onClick(() => {
+                    this.selectPresetTestModel('gemini-3.8-flash');
+                  })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+
+              // ---- API Keys Header + Batch Import/Export + Reveal ----
+              Row({ space: 6 }) {
                 Text(
                   AppStrings.format(
                     'settings_api_keys_section_title',
@@ -652,6 +896,42 @@ export struct SettingsView {
                   .fontWeight(FontWeight.Medium)
                   .fontColor($r('sys.color.font_primary'))
                   .layoutWeight(1)
+
+                Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                  Text($r('app.string.settings_batch_import'))
+                    .fontSize($r('sys.float.Caption_M'))
+                    .fontColor($r('sys.color.brand'))
+                }
+                .height(28)
+                .padding({ left: 10, right: 10 })
+                .buttonStyle(ButtonStyleMode.NORMAL)
+                .controlSize(ControlSize.SMALL)
+                .enabled(!this.testing)
+                .onClick(() => {
+                  this.batchMode = this.batchMode === BatchPanelMode.IMPORT
+                    ? BatchPanelMode.NONE
+                    : BatchPanelMode.IMPORT;
+                })
+
+                Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                  Text($r('app.string.settings_batch_export'))
+                    .fontSize($r('sys.float.Caption_M'))
+                    .fontColor($r('sys.color.brand'))
+                }
+                .height(28)
+                .padding({ left: 10, right: 10 })
+                .buttonStyle(ButtonStyleMode.NORMAL)
+                .controlSize(ControlSize.SMALL)
+                .enabled(!this.testing)
+                .onClick(() => {
+                  if (this.filledKeyCount() === 0) {
+                    this.setTestResult(`❌ ${AppStrings.get('settings_batch_export_empty')}`);
+                    return;
+                  }
+                  this.batchMode = this.batchMode === BatchPanelMode.EXPORT
+                    ? BatchPanelMode.NONE
+                    : BatchPanelMode.EXPORT;
+                })
 
                 Button({ type: ButtonType.Capsule, stateEffect: true }) {
                   Row({ space: 4 }) {
@@ -674,12 +954,184 @@ export struct SettingsView {
               .width('100%')
               .alignItems(VerticalAlign.Center)
 
-              Text($r('app.string.settings_api_keys_hint'))
+              Text(AppStrings.format('settings_api_keys_hint', ApiKeyStore.MAX_KEYS))
                 .width('100%')
                 .fontSize($r('sys.float.Body_S'))
                 .lineHeight(17)
                 .fontColor($r('sys.color.font_secondary'))
 
+              // ---- Inline Batch Import Panel ----
+              if (this.batchMode === BatchPanelMode.IMPORT) {
+                Column({ space: 8 }) {
+                  Row() {
+                    Text($r('app.string.settings_batch_import_title'))
+                      .fontSize($r('sys.float.Body_M'))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('sys.color.font_primary'))
+                      .layoutWeight(1)
+                    Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                      Text($r('app.string.settings_dialog_close'))
+                        .fontSize($r('sys.float.Caption_M'))
+                        .fontColor($r('sys.color.font_secondary'))
+                    }
+                    .height(26)
+                    .padding({ left: 10, right: 10 })
+                    .buttonStyle(ButtonStyleMode.TEXTUAL)
+                    .onClick(() => {
+                      this.batchMode = BatchPanelMode.NONE;
+                    })
+                  }
+                  .width('100%')
+
+                  Text($r('app.string.settings_batch_import_hint'))
+                    .width('100%')
+                    .fontSize($r('sys.float.Caption_M'))
+                    .fontColor($r('sys.color.font_secondary'))
+
+                  TextArea({
+                    text: this.batchImportText,
+                    placeholder: $r('app.string.settings_batch_import_placeholder')
+                  })
+                    .width('100%')
+                    .height(120)
+                    .borderRadius($r('sys.float.corner_radius_level6'))
+                    .backgroundColor($r('sys.color.comp_background_list_card'))
+                    .fontSize($r('sys.float.Body_S'))
+                    .onChange((val: string) => {
+                      this.batchImportText = val;
+                    })
+
+                  Text(
+                    AppStrings.format(
+                      'settings_batch_import_parsed_count',
+                      ApiKeyStore.parseBatchInput(this.batchImportText).length
+                    )
+                  )
+                    .width('100%')
+                    .fontSize($r('sys.float.Caption_M'))
+                    .fontColor($r('sys.color.confirm'))
+
+                  Row({ space: 8 }) {
+                    Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                      Text($r('app.string.settings_batch_import_append'))
+                        .fontSize($r('sys.float.Body_M'))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor($r('sys.color.font_on_primary'))
+                    }
+                    .layoutWeight(1)
+                    .height(36)
+                    .buttonStyle(ButtonStyleMode.EMPHASIZED)
+                    .controlSize(ControlSize.SMALL)
+                    .onClick(() => {
+                      this.applyBatchImport(false);
+                    })
+
+                    Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                      Text($r('app.string.settings_batch_import_replace'))
+                        .fontSize($r('sys.float.Body_M'))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor($r('sys.color.warning'))
+                    }
+                    .layoutWeight(1)
+                    .height(36)
+                    .buttonStyle(ButtonStyleMode.NORMAL)
+                    .controlSize(ControlSize.SMALL)
+                    .onClick(() => {
+                      this.confirmReplaceBatchImport();
+                    })
+                  }
+                  .width('100%')
+                }
+                .width('100%')
+                .padding($r('sys.float.padding_level6'))
+                .borderRadius($r('sys.float.corner_radius_level8'))
+                .backgroundColor($r('sys.color.comp_background_tertiary'))
+              }
+
+              // ---- Inline Batch Export Panel ----
+              if (this.batchMode === BatchPanelMode.EXPORT) {
+                Column({ space: 8 }) {
+                  Row() {
+                    Text($r('app.string.settings_batch_export_title'))
+                      .fontSize($r('sys.float.Body_M'))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('sys.color.font_primary'))
+                      .layoutWeight(1)
+                    Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                      Text($r('app.string.settings_dialog_close'))
+                        .fontSize($r('sys.float.Caption_M'))
+                        .fontColor($r('sys.color.font_secondary'))
+                    }
+                    .height(26)
+                    .padding({ left: 10, right: 10 })
+                    .buttonStyle(ButtonStyleMode.TEXTUAL)
+                    .onClick(() => {
+                      this.batchMode = BatchPanelMode.NONE;
+                    })
+                  }
+                  .width('100%')
+
+                  Row({ space: 8 }) {
+                    Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                      Text($r('app.string.settings_batch_export_format_text'))
+                        .fontSize($r('sys.float.Caption_M'))
+                        .fontColor(
+                          !this.batchExportJson ? $r('sys.color.font_on_primary') : $r('sys.color.brand')
+                        )
+                    }
+                    .layoutWeight(1)
+                    .height(30)
+                    .buttonStyle(!this.batchExportJson ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.NORMAL)
+                    .controlSize(ControlSize.SMALL)
+                    .onClick(() => {
+                      this.batchExportJson = false;
+                    })
+
+                    Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                      Text($r('app.string.settings_batch_export_format_json'))
+                        .fontSize($r('sys.float.Caption_M'))
+                        .fontColor(
+                          this.batchExportJson ? $r('sys.color.font_on_primary') : $r('sys.color.brand')
+                        )
+                    }
+                    .layoutWeight(1)
+                    .height(30)
+                    .buttonStyle(this.batchExportJson ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.NORMAL)
+                    .controlSize(ControlSize.SMALL)
+                    .onClick(() => {
+                      this.batchExportJson = true;
+                    })
+                  }
+                  .width('100%')
+
+                  TextArea({ text: this.currentExportString() })
+                    .width('100%')
+                    .height(110)
+                    .borderRadius($r('sys.float.corner_radius_level6'))
+                    .backgroundColor($r('sys.color.comp_background_list_card'))
+                    .fontSize($r('sys.float.Body_S'))
+
+                  Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                    Text($r('app.string.settings_batch_copy'))
+                      .fontSize($r('sys.float.Body_M'))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('sys.color.font_on_primary'))
+                  }
+                  .width('100%')
+                  .height(36)
+                  .buttonStyle(ButtonStyleMode.EMPHASIZED)
+                  .controlSize(ControlSize.SMALL)
+                  .onClick(() => {
+                    this.copyExportToClipboard();
+                  })
+                }
+                .width('100%')
+                .padding($r('sys.float.padding_level6'))
+                .borderRadius($r('sys.float.corner_radius_level8'))
+                .backgroundColor($r('sys.color.comp_background_tertiary'))
+              }
+
+              // ---- Individual Key Cards ----
               ForEach(this.keyItems, (item: KeyDraftItem, idx: number) => {
                 Column({ space: 8 }) {
                   Row({ space: 8 }) {
@@ -722,7 +1174,7 @@ export struct SettingsView {
                     .buttonStyle(ButtonStyleMode.TEXTUAL)
                     .enabled(!this.testing)
                     .onClick(() => {
-                      this.removeOrClearKeyField(item.id);
+                      this.confirmRemoveOrClearKeyField(item.id, idx);
                     })
                   }
                   .width('100%')
@@ -867,7 +1319,6 @@ export struct SettingsView {
         }) {
           ListItem() {
             Column({ space: 14 }) {
-              // Neutral dark backdrop simulating video playback underneath the floating subtitle card
               Stack({ alignContent: Alignment.Center }) {
                 Column({ space: 4 }) {
                   if (this.settings.bilingual) {
